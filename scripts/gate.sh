@@ -2,16 +2,16 @@
 # Everything that has to hold before a change is done. CI runs this very script, so the two cannot
 # drift apart. Run it as `nix develop -c scripts/gate.sh`, or with the tools of CI on the path.
 #
-#   scripts/gate.sh             all but the mutants
-#   scripts/gate.sh --mutants   the mutants too, some minutes more
+#   scripts/gate.sh             everything
+#   scripts/gate.sh --quick     all but the mutants, for a look in between
 #   scripts/gate.sh --base REV  asks for a reason for each test lost since REV (default: HEAD, if there is one)
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 2
 
-mutants=false base=
+mutants=true base=
 while (($#)); do
   case $1 in
-    --mutants) mutants=true ;;
+    --quick) mutants=false ;;
     --base) base=${2:?--base needs a revision}; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -87,5 +87,7 @@ finish
 if $mutants; then
   start 'mutants' python3 scripts/mutants.py
   finish
+  echo "The gate is green."
+else
+  echo "Green so far. The mutants were left out, so this is not the whole gate."
 fi
-echo "The gate is green."

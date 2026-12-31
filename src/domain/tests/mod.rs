@@ -1,5 +1,8 @@
 //! The comparison without any language, and the contracts themselves.
 
+mod contracts;
+mod small_inputs;
+
 use super::compare::compare;
 use super::finding::{Count, Finding, Kind, Revision, Unit, all_fell};
 use super::function::{Assertion, Function, Ignored, Place, Says};

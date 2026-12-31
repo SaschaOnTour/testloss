@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sees to it that the documents stay true: every invariant stands at code and at a test, every
-contract the table names is there, and every decision names what enforces it."""
+contract the table names is there, every function of the domain that is seen outside its module has a
+contract or a reason why not, and every decision names what enforces it."""
 import pathlib
 import re
 import sys
@@ -23,26 +24,45 @@ def invariant_faults(table, code, tests):
     ]
 
 
-def contracted(code):
-    """The names of the functions with a contract above them."""
-    names, waits = set(), False
-    for line in code.splitlines():
-        function = re.match(r"\s*(?:pub(?:\([\w:]+\))? )?fn (\w+)", line)
-        if re.match(r"\s*#\[(?:requires|ensures)\(", line):
-            waits = True
-        elif function:
-            names |= {function[1]} if waits else set()
-            waits = False
-    return names
+def functions(modules):
+    """Each function by its type, or else its module: whether it is seen outside and whether it has a contract."""
+    found = {}
+    for module, code in modules.items():
+        owner, waits = module, False
+        for line in code.splitlines():
+            block = re.match(r"impl(?:<.*?>)? (?:.* for )?(\w+)", line)
+            function = re.match(r"\s*(pub(?:\([\w:]+\))? )?(?:const )?fn (\w+)", line)
+            if block:
+                owner = block[1]
+            elif line == "}":
+                owner = module
+            elif re.match(r"\s*#\[(?:requires|ensures)\(", line):
+                waits = True
+            elif function:
+                found[f"{owner}::{function[2]}"] = (bool(function[1]), waits)
+                waits = False
+    return found
 
 
-def contract_faults(table, code):
+def contract_faults(table, modules):
     """Each function of the contracts table needs a contract above it, and the other way round."""
-    names = re.findall(r"^\| `(?:\w+::)*(\w+)` \|", table, re.MULTILINE)
-    held = contracted(code)
+    names = re.findall(r"^\| `(\w+::\w+)` \|.*\|.*\|.*\|$", table, re.MULTILINE)
+    held = {name for name, (_, has_contract) in functions(modules).items() if has_contract}
     return ([] if names else ["the table of contracts is empty"]) + [
         *(f"{name} has no contract" for name in names if name not in held),
         *(f"the contract of {name} is not in the table" for name in sorted(held - set(names))),
+    ]
+
+
+def reason_faults(table, modules):
+    """Each function seen outside its module has a contract, or a reason in the table of two columns."""
+    reasons = set(re.findall(r"^\| `(\w+::\w+)` \| [^|\s][^|]*\|$", table, re.MULTILINE))
+    seen = {name: has_contract for name, (is_seen, has_contract) in functions(modules).items() if is_seen}
+    return [
+        *(f"{name} has neither a contract nor a reason why not" for name, has in sorted(seen.items())
+          if not has and name not in reasons),
+        *(f"{name} has a reason and is no function seen outside its module" for name in sorted(reasons - set(seen))),
+        *(f"{name} has a contract and a reason why not" for name in sorted(reasons) if seen.get(name)),
     ]
 
 
@@ -65,12 +85,22 @@ def texts(root, folder, pattern, in_tests):
     return "\n".join(f.read_text(encoding="utf-8") for f in files if ("tests" in f.relative_to(root).parts) == in_tests)
 
 
+def modules(root, folder):
+    """The text of each module that is no test and no proof. Two of one name, such as `mod`, are taken together."""
+    found = {}
+    for file in sorted((root / folder).rglob("*.rs")):
+        if "tests" not in file.relative_to(root).parts and file.name != "proofs.rs":
+            found[file.stem] = found.get(file.stem, "") + file.read_text(encoding="utf-8")
+    return found
+
+
 def main():
     root = pathlib.Path(__file__).resolve().parent.parent
     table = (root / "docs/invariants.md").read_text(encoding="utf-8")
     code = texts(root, "src", "*.rs", False)
     tests = texts(root, "src", "*.rs", True) + texts(root, "tests", "*.rs", True)
-    faults = invariant_faults(table, code, tests) + contract_faults(table, code)
+    faults = invariant_faults(table, code, tests) + contract_faults(table, modules(root, "src"))
+    faults += reason_faults(table, modules(root, "src/domain"))
     for file in sorted((root / "docs/adr").glob("*.md")):
         faults += decision_faults(file.name, file.read_text(encoding="utf-8"), root)
     print("\n".join(faults) or "the documents hold")

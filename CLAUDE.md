@@ -6,12 +6,13 @@ program does. `docs/invariants.md` says what must always hold, `docs/adr/` why t
 ## Before a change is done
 
 ```bash
-nix develop -c scripts/gate.sh             # about 20 seconds
-nix develop -c scripts/gate.sh --mutants   # about 2 minutes
+nix develop -c scripts/gate.sh           # the whole gate, about 4 minutes
+nix develop -c scripts/gate.sh --quick   # without the mutants, about 20 seconds, for in between
 ```
 
-The gate is the one CI runs. It is red as long as a test or an assertion that the change has lost
-has no reason in `docs/lost-tests.md`. First ask whether the loss was meant at all.
+The gate is the one CI runs, beside the fuzzing and the proofs. It is red as long as a test or an
+assertion that the change has lost has no reason in `docs/lost-tests.md`. First ask whether the loss
+was meant at all.
 
 Whoever reviews a change checks each entry it adds there against the code, and is not the one who
 wrote it.
@@ -23,6 +24,9 @@ wrote it.
 
 - First the contract or the failing test, then the code. A rule that one function can keep stands
   there as `#[requires]` or `#[ensures]` and in the table of `docs/invariants.md`.
+- A function of `src/domain` that is seen outside its module has a contract, or a reason in
+  `docs/invariants.md` why not. The gate measures how many faults the contracts alone notice.
+  `BY_CONTRACTS` in `scripts/mutants.py` is raised when that number rises, and never lowered.
 - `rustqual.toml` is the architecture. A finding is fixed in the code. An allowance for rustqual,
   Clippy or the mutants needs the owner's word.
 - Whatever keeps the comparison from being complete is an error with exit code 2 that names the

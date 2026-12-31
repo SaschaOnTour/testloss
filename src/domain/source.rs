@@ -27,6 +27,8 @@ pub(crate) struct Part {
 pub(crate) type ByFile = BTreeMap<String, LeftOut>;
 
 /// The functions of all files, each left out at least as its file is.
+#[ensures(ret.len() == old(sources.iter().map(|source| source.functions.len()).sum::<usize>()))]
+#[ensures(ret.iter().all(|f| files.get(&f.place.file).is_none_or(|file| f.left_out.ignored >= file.ignored)))]
 pub(crate) fn functions(sources: Vec<Source>, files: &ByFile) -> Vec<Function> {
     let of_file = |source: Source| {
         let of_file = files.get(&source.file).cloned().unwrap_or_default();
@@ -39,28 +41,53 @@ pub(crate) fn functions(sources: Vec<Source>, files: &ByFile) -> Vec<Function> {
     sources.into_iter().flat_map(of_file).collect()
 }
 
+/// The files by path, and which of them a part means.
+struct Files<'a>(BTreeMap<&'a str, &'a Source>);
+
+impl<'a> Files<'a> {
+    fn new(sources: &'a [Source]) -> Self {
+        Self(sources.iter().map(|s| (s.file.as_str(), s)).collect())
+    }
+
+    /// What `file` takes in, each with how it is left out if the file itself is `left_out`.
+    fn parts(&self, file: &str, left_out: &LeftOut) -> Vec<(&'a str, LeftOut)> {
+        let parts = self.0.get(file).map(|source| &source.parts);
+        let place = |part: &'a Part| {
+            let mut places = part.places.iter().map(String::as_str);
+            let place = places.find(|place| self.0.contains_key(place))?;
+            Some((place, left_out.clone().or_worse(part.left_out.clone())))
+        };
+        parts.into_iter().flatten().filter_map(place).collect()
+    }
+}
+
+/// Whether everything that a file of `found` takes in is there too, and at least as well.
+pub(super) fn is_complete(found: &ByFile, sources: &[Source]) -> bool {
+    let files = Files::new(sources);
+    let mut parts = found
+        .iter()
+        .flat_map(|(file, root)| files.parts(file, root));
+    parts.all(|(place, left_out)| stands_as_well(found, place, &left_out))
+}
+
+fn stands_as_well(found: &ByFile, file: &str, left_out: &LeftOut) -> bool {
+    let known = found.get(file);
+    known.is_some_and(|known| known.ignored <= left_out.ignored)
+}
+
 /// What the roots take in, directly or through other files. Of several ways to a file the best one
 /// counts.
-#[ensures(roots.iter().all(|(file, root)| ret.get(file).is_some_and(|r| r.ignored <= root.ignored)))]
+#[ensures(roots.iter().all(|(file, root)| stands_as_well(&ret, file, root)))]
+#[ensures(is_complete(&ret, sources))]
 pub(crate) fn taken_in(sources: &[Source], roots: &ByFile) -> ByFile {
-    let by_path: BTreeMap<_, _> = sources.iter().map(|s| (s.file.as_str(), s)).collect();
+    let files = Files::new(sources);
     let mut found = roots.clone();
     let mut open: Vec<_> = roots.clone().into_iter().collect();
     while let Some((file, left_out)) = open.pop() {
-        let parts = by_path.get(file.as_str()).map(|source| &source.parts);
-        for part in parts.into_iter().flatten() {
-            let place = part
-                .places
-                .iter()
-                .find(|p| by_path.contains_key(p.as_str()));
-            let left_out = left_out.clone().or_worse(part.left_out.clone());
-            let is_better = |place: &&String| {
-                let known = found.get(*place);
-                known.is_none_or(|known| left_out.ignored < known.ignored)
-            };
-            if let Some(place) = place.filter(is_better) {
-                found.insert(place.clone(), left_out.clone());
-                open.push((place.clone(), left_out));
+        for (place, left_out) in files.parts(&file, &left_out) {
+            if !stands_as_well(&found, place, &left_out) {
+                found.insert(place.to_owned(), left_out.clone());
+                open.push((place.to_owned(), left_out));
             }
         }
     }

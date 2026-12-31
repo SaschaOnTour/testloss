@@ -1,6 +1,6 @@
 //! The comparison of all functions of two trees.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::ensures;
 
@@ -51,8 +51,24 @@ fn checks_before(names: &BTreeMap<&str, Namesakes>) -> usize {
     before.filter(|function| function.is_check()).count()
 }
 
+/// Whether each check whose name is nowhere any more has vanished or is renamed, and so is
+/// reported (INV-1).
+pub(super) fn accounts_for_all_gone(
+    before: &[Function],
+    after: &[Function],
+    result: &Comparison,
+) -> bool {
+    let still_there: BTreeSet<_> = after.iter().map(|f| &f.name).collect();
+    let vanished = result.findings.iter().filter_map(|f| f.name.as_ref());
+    let renamed = result.renamed.iter().map(|rename| &rename.from.name);
+    let reported: BTreeSet<_> = vanished.chain(renamed).collect();
+    let mut checks = before.iter().filter(|f| f.is_check()).map(|f| &f.name);
+    checks.all(|name| still_there.contains(name) || reported.contains(name))
+}
+
 /// Compares the functions of the older tree with those of the working tree (INV-2, INV-5).
 #[ensures(before != after || ret.findings.is_empty() && ret.renamed.is_empty())]
+#[ensures(accounts_for_all_gone(before, after, &ret))]
 pub(crate) fn compare(before: &[Function], after: &[Function]) -> Comparison {
     let names = by_name(before, after);
     let (tests, others) = fates(&names);

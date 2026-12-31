@@ -1,8 +1,5 @@
 //! Reads many source files at once.
 
-use std::num::NonZero;
-use std::thread::available_parallelism;
-
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 
@@ -20,13 +17,13 @@ impl SideBySide {
     /// Nested code is read by recursion, which the usual stack would not hold down to the depth
     /// at which the readers refuse a file.
     const STACK_BYTES: usize = 64 * 1024 * 1024;
-    /// More bring no more speed, but each needs its stack.
-    const MOST_THREADS: usize = 8;
+    /// More bring no more speed, but each needs its stack. The same on every machine, so that a
+    /// run does not depend on how many cores there are.
+    const THREADS: usize = 8;
 
     pub(crate) fn new() -> Result<Self, ThreadPoolBuildError> {
-        let cores = available_parallelism().map_or(Self::MOST_THREADS, NonZero::get);
         let threads = ThreadPoolBuilder::new()
-            .num_threads(cores.min(Self::MOST_THREADS))
+            .num_threads(Self::THREADS)
             .stack_size(Self::STACK_BYTES)
             .build()?;
         Ok(Self { threads })

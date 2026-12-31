@@ -12,9 +12,40 @@ use super::tables;
 /// The asserting functions of the working tree by name.
 pub(crate) type Helpers<'a> = BTreeMap<&'a str, Vec<&'a Function>>;
 
+/// Whether each way in which the function became weaker is among the losses. It asks for less than
+/// is reported, but for nothing that depends on how the losses are found.
+pub(super) fn names_what_became_weaker(pair: Pair, losses: &[Finding]) -> bool {
+    let is_named = |kind| losses.iter().any(|loss| loss.kind == kind);
+    names_what_it_is_no_more(pair, is_named) && names_what_it_asserts_no_more(pair, is_named)
+}
+
+fn names_what_it_is_no_more(Pair { before, after }: Pair, is_named: impl Fn(Kind) -> bool) -> bool {
+    let left_out = |function: &Function| function.ignored.max(function.left_out.ignored);
+    let is_no_test = before.is_test && !after.is_test;
+    let is_left_out = before.is_test && left_out(after) > left_out(before);
+    let may_return = before.should_panic && !after.should_panic;
+    (!is_no_test || is_named(Kind::TestAttributeLost))
+        && (!is_left_out || is_named(Kind::TestIgnored))
+        && (!may_return || is_named(Kind::ShouldPanicLost))
+}
+
+fn names_what_it_asserts_no_more(
+    Pair { before, after }: Pair,
+    is_named: impl Fn(Kind) -> bool,
+) -> bool {
+    let change = |what| after.saying(what).cmp(&before.saying(what));
+    if after.assertions.len() < before.assertions.len() {
+        return is_named(Kind::FewerAssertions);
+    }
+    let compares_less = change(Says::WhatAValueIs).is_lt();
+    let helpers_check_more = change(Says::WhatAHelperChecks).is_gt();
+    !compares_less || helpers_check_more || is_named(Kind::WeakerAssertions)
+}
+
 /// The losses of a function that is still there (INV-5, INV-12).
 #[ensures(pair.before != pair.after || ret.is_empty())]
 #[ensures(all_fell(&ret))]
+#[ensures(names_what_became_weaker(pair, &ret))]
 pub(crate) fn of_pair(pair: Pair, helpers: &Helpers) -> Vec<Finding> {
     [
         attribute_lost(pair),

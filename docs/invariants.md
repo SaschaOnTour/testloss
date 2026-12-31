@@ -27,22 +27,53 @@ sees to both.
 The rules that one function can keep stand there as `#[requires]` and `#[ensures]`. They are
 checked in every build, the released one included: a broken one ends the run with exit code 2
 (INV-6). Tests, fuzzing and the proofs with Kani run against these same contracts. ADR 3 says which
-crate checks them and why.
+crate checks them and why, ADR 8 how the gate sees to it that they are there and say something.
 
 | Function | Requires | Ensures | Rule |
 |---|---|---|---|
-| `compare::compare` | | equal trees give no finding and no rename | INV-5 |
+| `compare::compare` | | equal trees give no finding and no rename; a check whose name is gone is reported | INV-1, INV-5 |
 | `compare::fates` | | each old check has one fate | INV-1 |
 | `pairing::pair` | | nobody is dropped or doubled; somebody is left over on one side at most | INV-1 |
 | `renames::find` | | renamed and gone make up the vanished; the new one holds each assertion of the old one | INV-1, INV-11 |
-| `successors::of` | | the call that is named is not the vanished one itself | INV-2 |
-| `tables::fewer` | | the count falls | INV-12 |
-| `losses::of_pair` | | an unchanged function has lost nothing; counts fall | INV-5, INV-12 |
+| `Successors::of` | | the call that is named is not the vanished one itself | INV-2 |
+| `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
+| `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
 | `losses::vanished_test` | fewer of the name than before | | INV-12 |
-| `source::taken_in` | | each root is taken in, and at least as well as it stands there | INV-13 |
-| `files::losses` | | no more findings than old files; counts fall | INV-12 |
-| `files::snapshot_body` | | the end of the file, nothing else | INV-9 |
+| `source::taken_in` | | each root is taken in, and so is what a file of the result takes in, at least as well as it stands there | INV-13 |
+| `files::losses` | | no more findings than old files, and one for each if none is left; counts fall | INV-2, INV-12 |
+| `files::snapshots` | | nothing is reported only if each body still stands somewhere | INV-2 |
+| `files::snapshot_body` | | the end of the file; only a whole header is cut off | INV-9 |
 | `Multiset::shared` | | not more than either side holds | INV-11 |
-| `Multiset::remove` | | one less if there was one, otherwise none | INV-11 |
-| `Counts::of` | | the counts add up to the findings | INV-9 |
+| `Multiset::remove` | | whether there was one; one less if so, otherwise none | INV-11 |
+| `Counts::of` | | the counts add up to the findings, and so do those of each language | INV-9 |
+| `LeftOut::or_worse` | | nothing is better than the worse of the two | INV-13 |
+| `source::functions` | | no function is dropped, and none runs in a file that does not | INV-1, INV-13 |
 | `blobs::contents` | | one file for each blob asked for | INV-8 |
+
+### Without a contract
+
+Every other function of `src/domain` that is seen outside its module, and why it has none.
+`scripts/check_docs.py` asks for the one or the other. "Asked by a contract" means that the function
+is itself what a contract asks; `src/domain/tests/contracts.rs` holds those against right and wrong
+results.
+
+| Function | Why |
+|---|---|
+| `compare::accounts_for_all_gone` | Asked by a contract. |
+| `Count::fell` | Asked by a contract. |
+| `files::all_bodies_stand` | Asked by a contract. |
+| `files::is_header` | Asked by a contract. |
+| `finding::adds_up` | Asked by a contract. |
+| `finding::all_fell` | Asked by a contract. |
+| `losses::names_what_became_weaker` | Asked by a contract. |
+| `Multiset::holds` | Asked by a contract. |
+| `Multiset::len` | Asked by a contract. |
+| `renames::holds_all_assertions` | Asked by a contract. |
+| `source::is_complete` | Asked by a contract. |
+| `files::data` | Hands over to `files::losses`, which has one. |
+| `Function::is_check` | One expression, which a contract could only repeat. |
+| `Function::saying` | One expression, which a contract could only repeat. |
+| `LeftOut::always` | Builds a value and decides nothing. |
+| `losses::vanished_helper` | Builds a value and decides nothing. |
+| `pairing::texts` | One expression, which a contract could only repeat. |
+| `Successors::among` | Only collects what `Successors::of` looks up, which has one. |

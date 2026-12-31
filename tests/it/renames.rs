@@ -72,6 +72,48 @@ fn a_test_without_assertions_is_renamed_only_with_its_body() {
 }
 
 #[test]
+fn a_python_or_shell_test_without_assertions_is_renamed_only_with_its_body() {
+    for (file, [old, same, other]) in [
+        (
+            "test_a.py",
+            [
+                "def test_a():\n    run()\n",
+                "def test_b():\n    run()\n",
+                "def test_b():\n    walk()\n",
+            ],
+        ),
+        (
+            "a-test.sh",
+            [
+                "test_a() {\n  run\n}\ntest_a\n",
+                "test_b() {\n  run\n}\ntest_b\n",
+                "test_b() {\n  walk\n}\ntest_b\n",
+            ],
+        ),
+    ] {
+        let changed = |new| Repo::changed(&[(file, old)], &[(file, new)]);
+        let renamed = [format!("test_a {file}:1 -> test_b {file}:1")];
+        assert_eq!(changed(same).renames(), renamed);
+        assert!(changed(other).renames().is_empty(), "{file}");
+    }
+}
+
+#[test]
+fn a_new_python_test_that_asserts_something_else_is_no_new_name() {
+    let test = |name: &str, body: &str| format!("def {name}(case):\n    {body}\n");
+    let old = test("test_a", "case.assertEqual(f(), 1)");
+    let renames = |body: &str| {
+        let files = [("test_a.py", test("test_b", body))];
+        let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+        Repo::changed(&[("test_a.py", &old)], &files).renames()
+    };
+    let same = renames("y = 1; case.assertEqual(f(), 1)");
+    assert_eq!(same, ["test_a test_a.py:1 -> test_b test_a.py:1"]);
+    let other = renames("y = 1; case.assertEqual(f(), 2)");
+    assert!(other.is_empty(), "{other:?}");
+}
+
+#[test]
 fn a_renamed_test_can_be_switched_off() {
     let old = "#[test]\n#[should_panic]\nfn a() {\n    assert!(x);\n}\n";
     let new = "#[test]\n#[ignore]\nfn b() {\n    assert!(x);\n}\n";

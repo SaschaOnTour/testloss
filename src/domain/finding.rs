@@ -191,6 +191,7 @@ pub(crate) struct Counts {
 
 impl Counts {
     #[ensures(ret.findings.values().sum::<usize>() == findings.len())]
+    #[ensures(ret.by_language.iter().all(|(language, counts)| adds_up(counts, *language, findings)))]
     pub(crate) fn of(
         findings: &[Finding],
         renamed: &[Rename],
@@ -206,6 +207,16 @@ impl Counts {
             renamed: renamed.len(),
         }
     }
+}
+
+/// Whether the counts of a language are those of its findings.
+pub(super) fn adds_up(
+    counts: &BTreeMap<Kind, usize>,
+    language: Language,
+    findings: &[Finding],
+) -> bool {
+    let of_language = findings.iter().filter(|f| f.language == Some(language));
+    counts.values().sum::<usize>() == of_language.count()
 }
 
 fn by_kind<'a>(findings: impl Iterator<Item = &'a Finding>) -> BTreeMap<Kind, usize> {

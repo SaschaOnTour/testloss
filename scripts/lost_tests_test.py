@@ -59,6 +59,32 @@ class Judged(unittest.TestCase):
         self.assertEqual(len(self.faults([], "", reason, False)), 1)
 
 
+class BothVersions(unittest.TestCase):
+    def test_a_loss_both_name_is_one(self):
+        self.assertEqual(lost_tests.either([finding()], [finding()]), [finding()])
+
+    def test_what_only_one_of_them_names_counts(self):
+        new, old = finding(name="new"), finding(name="old")
+        self.assertEqual(lost_tests.either([new], [old]), [new, old])
+        self.assertEqual(lost_tests.either([], [old]), [old])
+
+    def test_two_equal_losses_stay_two(self):
+        self.assertEqual(len(lost_tests.either([finding()], [finding(), finding()])), 2)
+        self.assertEqual(len(lost_tests.either([finding(), finding()], [finding()])), 2)
+
+    def test_a_field_only_one_version_knows_makes_no_second_loss(self):
+        self.assertEqual(len(lost_tests.either([{**finding(), "because": "x"}], [finding()])), 1)
+
+    def test_an_older_version_that_fails_needs_a_reason(self):
+        failed = lost_tests.findings_of(2, "", "older testloss")
+        self.assertEqual(judged(failed, "", "")[0], ["no reason is given for: run_failed | older testloss"])
+        self.assertEqual(judged(failed, "", "- run_failed | older testloss | it cannot read edition 2027\n")[0], [])
+
+    def test_a_report_gives_its_findings(self):
+        self.assertEqual(lost_tests.findings_of(1, '{"findings": [1]}', "x"), [1])
+        self.assertEqual(lost_tests.findings_of(0, '{"findings": []}', "x"), [])
+
+
 class Entries(unittest.TestCase):
     def test_a_name_can_hold_the_sign_between_the_parts(self):
         entry = "- test_vanished | run 'a | b' | a.sh | gone\n"

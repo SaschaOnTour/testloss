@@ -1,6 +1,6 @@
 //! What snapshots and test data lost.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::ensures;
 
@@ -41,7 +41,17 @@ const DATA: Rules = Rules {
     changed: lost_lines,
 };
 
+/// Whether the body of each old snapshot still stands in one of the new ones.
+pub(super) fn all_bodies_stand(before: &[&File], after: &[&File]) -> bool {
+    let bodies = |files: &[&File]| -> BTreeSet<Vec<u8>> {
+        let bodies = files.iter().map(|file| snapshot_body(&file.content));
+        bodies.map(<[u8]>::to_vec).collect()
+    };
+    bodies(before).is_subset(&bodies(after))
+}
+
 /// The snapshots that are gone or say something else.
+#[ensures(!ret.is_empty() || all_bodies_stand(before, after))]
 pub(crate) fn snapshots(before: &[&File], after: &[&File]) -> Vec<Finding> {
     losses(before, after, &SNAPSHOTS)
 }
@@ -53,6 +63,7 @@ pub(crate) fn data(before: &[&File], after: &[&File]) -> Vec<Finding> {
 
 #[ensures(ret.len() <= before.len())]
 #[ensures(all_fell(&ret))]
+#[ensures(!after.is_empty() || ret.len() == before.len())]
 fn losses(before: &[&File], after: &[&File], rules: &Rules) -> Vec<Finding> {
     let (old, mut new) = (by_path(before), by_path(after));
     let mut still_there = Vec::new();
@@ -113,11 +124,18 @@ fn on(file: &File, kind: Kind, revision: Revision) -> Finding {
     }
 }
 
+/// The line above and the line below the header of a snapshot.
+const RULE: &[u8] = b"---\n";
+const END: &[u8] = b"\n---\n";
+
+/// Whether `cut` may be cut off a snapshot: nothing, or a header from its first line to its last.
+pub(super) fn is_header(cut: &[u8]) -> bool {
+    cut.is_empty() || cut.starts_with(RULE) && cut.ends_with(END)
+}
+
 /// The snapshot without the header insta writes, which names the test's file and line.
-#[ensures(content.ends_with(ret))]
+#[ensures(content.strip_suffix(ret).is_some_and(is_header))]
 pub(super) fn snapshot_body(content: &[u8]) -> &[u8] {
-    const RULE: &[u8] = b"---\n";
-    const END: &[u8] = b"\n---\n";
     let header = content.strip_prefix(RULE);
     let end = header.and_then(|rest| position(rest, END));
     match (header, end) {

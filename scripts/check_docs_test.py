@@ -6,6 +6,7 @@ import check_docs
 
 TABLE = "| INV-1 | Rule | x |\n| INV-2 | Rule | x |\n| `a::pair` | | all | INV-1 |\n"
 CODE = "/// Text (INV-1, INV-2).\n#[ensures(ret\n > 0)]\n#[inline]\npub(crate) fn pair() {}\n"
+METHODS = "impl<'a> From<&'a str> for Set<'a> {\n    fn from() {}\n}\nimpl Set<'_> {\n    #[ensures(ret)]\n    pub(crate) fn of() {}\n    pub(super) const fn len() {}\n    fn own() {}\n}\nfn last() {}\n"
 
 
 class Invariants(unittest.TestCase):
@@ -22,12 +23,29 @@ class Invariants(unittest.TestCase):
 
 class Contracts(unittest.TestCase):
     def test_table_and_code_agree(self):
-        self.assertEqual(check_docs.contract_faults(TABLE, CODE), [])
+        self.assertEqual(check_docs.contract_faults(TABLE, {"a": CODE}), [])
+
+    def test_a_function_goes_by_its_type_or_else_by_its_module(self):
+        found = check_docs.functions({"set": METHODS})
+        self.assertEqual(found, {"Set::from": (False, False), "Set::of": (True, True), "Set::len": (True, False),
+                                 "Set::own": (False, False), "set::last": (False, False)})
+
+    def test_a_function_seen_outside_its_module_has_a_contract_or_a_reason(self):
+        table = "| `Set::of` | | x | INV-1 |\n"
+        lacks = ["Set::len has neither a contract nor a reason why not"]
+        self.assertEqual(check_docs.reason_faults(table, {"set": METHODS}), lacks)
+        self.assertEqual(check_docs.reason_faults(table + "| `Set::len` | |\n", {"set": METHODS}), lacks)
+        self.assertEqual(check_docs.reason_faults(table + "| `Set::len` | It adds up. |\n", {"set": METHODS}), [])
+
+    def test_a_reason_that_is_no_longer_needed_is_a_fault(self):
+        table = "| `Set::len` | It adds up. |\n"
+        self.assertEqual(check_docs.reason_faults(table + "| `Set::of` | x |\n| `Set::gone` | x |\n", {"set": METHODS}),
+                         ["Set::gone has a reason and is no function seen outside its module", "Set::of has a contract and a reason why not"])
 
     def test_a_removed_or_an_unlisted_contract_is_a_fault(self):
-        self.assertEqual(check_docs.contract_faults(TABLE, "fn pair() {}"), ["pair has no contract"])
-        self.assertEqual(check_docs.contract_faults(TABLE, CODE + "#[requires(x)]\nfn other() {}"),
-                         ["the contract of other is not in the table"])
+        self.assertEqual(check_docs.contract_faults(TABLE, {"a": "fn pair() {}"}), ["a::pair has no contract"])
+        self.assertEqual(check_docs.contract_faults(TABLE, {"a": CODE + "#[requires(x)]\nfn other() {}"}),
+                         ["the contract of a::other is not in the table"])
 
 
 class Decisions(unittest.TestCase):

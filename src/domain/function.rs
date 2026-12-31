@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use contracts::ensures;
+
 /// Where a function's name stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Place {
@@ -101,6 +103,7 @@ impl LeftOut {
     }
 
     /// The worse of the two, and this one if they are equal.
+    #[ensures(ret.ignored == old(self.ignored).max(old(other.ignored)))]
     pub(crate) fn or_worse(self, other: Self) -> Self {
         if other.ignored > self.ignored {
             other

@@ -15,6 +15,11 @@ count, each for one loss with its counts, and one that fits no loss is red as we
 be allowed in advance, and the file needs no cleaning up. A change of `testloss.toml` needs a reason
 too, since it can take files out of the comparison.
 
+Two versions of `testloss` look at the change: the one at hand, and the one of the revision it is
+compared with. A change that breaks how losses are found, and drops the test that would show it,
+could hide that from the first. The second does not know the change. What only one of them finds
+needs a reason too, and so does a run of the older one that fails.
+
 The file belongs to the gate. `testloss` does not read it, and its report always shows every loss.
 
 ## Consequences

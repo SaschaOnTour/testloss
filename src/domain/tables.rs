@@ -10,6 +10,7 @@ use super::pairing::Pair;
 /// How many cases the shortened tables held and hold (INV-12). A table of which no row is left is
 /// not counted: it cannot be told which one it became.
 #[ensures(ret.is_none_or(Count::fell))]
+#[ensures(ret.is_some() || !before.is_test || after.cases >= before.cases)]
 pub(crate) fn fewer(Pair { before, after }: Pair) -> Option<Count> {
     let mut shorter = shortened(&before.tables, &after.tables);
     shorter.push((before.cases, after.cases));

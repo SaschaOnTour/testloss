@@ -9,7 +9,11 @@ An entry is one line at the end of this file. The gate prints all of it but the 
 - test_vanished | rejects_empty | src/parse.rs | replaced by rejects_blank, which has "" among its cases
 - fewer_assertions 5->3 | reads_all | tests/it/files.rs | the two on the order now stand in keeps_the_order
 - settings_changed | testloss.toml | the files in examples/ are no tests of ours
+- run_failed | older testloss | it cannot read the setting that this change adds
 ```
+
+The gate asks two versions of testloss: the one at hand and the one before the change. What only the
+older one finds needs a reason as well, or a change to testloss could hide its own losses.
 
 A reason says where the same thing is checked now, or why it no longer has to hold. "Obsolete" or
 "refactored" is none.
