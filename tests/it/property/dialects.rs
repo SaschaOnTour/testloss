@@ -1,6 +1,6 @@
 //! How each language writes a test down.
 
-use super::{Dialect, Fate, Test};
+use super::{Dialect, Fate, Stopped, Test};
 
 pub(super) const SETTINGS: &str = "[shell.helpers]\n\"cases/*.sh\" = [\"run\"]\n";
 
@@ -32,7 +32,7 @@ pub(super) const BATS: Dialect = Dialect {
     fates: |test, fate| match fate {
         // Two of a name in one file differ in their assertions only, so one has to be left.
         Fate::Shortened => test.assertions.len() > 1,
-        Fate::Weakened => false,
+        Fate::Weakened | Fate::LeftEarly => false,
         _ => (PYTHON.fates)(test, fate),
     },
     shown: |test| format!("{}: a 'test' {{", test.name),
@@ -61,8 +61,9 @@ fn rust(test: &Test, noise: bool) -> String {
         when(noise, "/// #[test] fn in_a_comment() { assert!(x); }\n"),
         when(test.has_attribute, "#[test]\n"),
         when(test.should_panic, "#[should_panic(expected = \"}\")]\n"),
-        when(test.ignored, "#[ignore = \"slow\"]\n"),
+        when(test.stopped == Stopped::ByMark, "#[ignore = \"slow\"]\n"),
         &format!("fn {}() {{\n", test.name),
+        when(test.stopped == Stopped::ByReturn, "return;\n"),
         &format!("for x in [{}] {{ g(x); }}\n", rows.collect::<String>()),
         &assertions.collect::<String>(),
         "}\n}\n",
@@ -95,10 +96,14 @@ fn python(test: &Test, noise: bool) -> String {
             noise,
             "    TEXT = \"\"\"\ndef test_x():\n    assert x\n\"\"\"\n",
         ),
-        when(test.ignored, "    @unittest.skip(\"slow\")\n"),
+        when(
+            test.stopped == Stopped::ByMark,
+            "    @unittest.skip(\"slow\")\n",
+        ),
         &format!("    def {}(self):\n", (PYTHON.shown)(test)),
         when(noise, "        # assert x\n"),
         "        pass\n",
+        when(test.stopped == Stopped::ByReturn, "        return\n"),
         &assertions.collect::<String>(),
     ]
     .concat()
@@ -116,7 +121,7 @@ fn bats(test: &Test, noise: bool) -> String {
             "TEXT='\nassert_x () { x; }'\n# @test \"x\" { }\ncat <<EOF\nassert_x\nEOF\n",
         ),
         &format!("@test \"{}\" {{\n", (BATS.shown)(test)),
-        when(test.ignored, "  skip \"slow\"\n"),
+        when(test.stopped == Stopped::ByMark, "  skip \"slow\"\n"),
         when(noise, "  # assert_x; skip\n"),
         "  true\n",
         &assertions.collect::<String>(),

@@ -21,6 +21,9 @@ pub(crate) trait PathRules: Send + Sync {
     /// The language of a file whose functions are compared.
     fn language(&self, path: &str) -> Option<Language>;
 
+    /// A file that is not to be read at all.
+    fn is_excluded(&self, path: &str) -> bool;
+
     /// A snapshot a test compares with.
     fn is_snapshot(&self, path: &str) -> bool;
 

@@ -12,13 +12,7 @@ pub(super) const DEEPEST: usize = 1_000;
 
 /// The tokens of the file, or where and why it is no Rust.
 pub(super) fn tokens(file: &File) -> Result<TokenStream, Unreadable> {
-    let source = std::str::from_utf8(&file.content).map_err(|e| {
-        at(
-            file,
-            end_of(&file.content[..e.valid_up_to()]),
-            &e.to_string(),
-        )
-    })?;
+    let source = text(file)?;
     let tokens: TokenStream = without_shebang(source)
         .parse()
         .map_err(|e: proc_macro2::LexError| at_span(file, e.span(), &e.to_string()))?;
@@ -32,6 +26,16 @@ pub(super) fn tokens(file: &File) -> Result<TokenStream, Unreadable> {
     syn::parse2::<syn::File>(tokens.clone())
         .map_err(|e| at_span(file, e.span(), &e.to_string()))?;
     Ok(tokens)
+}
+
+pub(super) fn text(file: &File) -> Result<&str, Unreadable> {
+    std::str::from_utf8(&file.content).map_err(|e| behind(file, e.valid_up_to(), &e.to_string()))
+}
+
+/// Says that the file cannot be read any further than its first `length` bytes.
+pub(super) fn behind(file: &File, length: usize, cause: &str) -> Unreadable {
+    let readable = file.content.get(..length).unwrap_or_default();
+    at(file, end_of(readable), cause)
 }
 
 /// Where brackets stand deeper than [`DEEPEST`], if anywhere. It goes without recursion.

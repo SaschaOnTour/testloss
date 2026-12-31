@@ -189,7 +189,11 @@ impl PathRules for Settings {
         } else {
             self.is_shell(path).then_some(Language::Shell)
         };
-        language.filter(|_| !self.excluded.matches(path))
+        language.filter(|_| !self.is_excluded(path))
+    }
+
+    fn is_excluded(&self, path: &str) -> bool {
+        self.excluded.matches(path)
     }
 
     fn is_snapshot(&self, path: &str) -> bool {

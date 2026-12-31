@@ -75,8 +75,10 @@ fn finding(finding: &Finding, base: &str) -> String {
     let hints: String = finding.new_helpers.iter().map(hint).collect();
     let successor = finding.perhaps_now.as_ref();
     let successor = successor.map_or(String::new(), perhaps);
+    let because = finding.because.as_ref();
+    let because = because.map_or(String::new(), |because| format!("  because: {because}\n"));
     format!(
-        "\n{}{line}{old}\n  {name}{}{}\n{hints}{successor}",
+        "\n{}{line}{old}\n  {name}{}{}\n{hints}{successor}{because}",
         finding.file,
         title(finding.kind),
         finding.count.map_or(String::new(), counted),

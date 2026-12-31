@@ -1,19 +1,23 @@
 //! Walks through the syntax tree of a script and notes its functions and the calls of helpers.
 
-use std::iter::once;
+use std::collections::BTreeSet;
 
 use brush_parser::ast::{
-    AndOr, AndOrList, Command, CommandPrefixOrSuffixItem, CompoundCommand, CompoundList,
-    FunctionDefinition, IfClauseCommand, Pipeline, Program, SimpleCommand, Word,
+    AndOr, AndOrList, Command, CompoundCommand, CompoundListItem, FunctionDefinition, Pipeline,
+    Program, SimpleCommand, Word,
 };
 
 use super::bats::Script;
-use crate::domain::function::{Assertion, Function, Ignored, Place, Says};
+use super::own_parts::OwnParts;
+use super::parts::{leaves, parts};
+use super::words::words;
+use crate::domain::function::{Assertion, Function, Ignored, LeftOut, Place, Says};
 
 const TEST_PREFIX: &str = "test_";
 const ASSERTION_PREFIX: &str = "assert";
 /// The command that ends a bats test without a result.
 const SKIP: &str = "skip";
+const UNREACHED: &str = "it stands behind an `exit`, or in a branch that is never taken";
 
 /// What the commands of a script mean.
 pub(super) struct Vocabulary<'a> {
@@ -41,11 +45,13 @@ pub(super) fn functions(
         script,
         vocabulary,
         found: Vec::new(),
+        reached_calls: BTreeSet::new(),
+        unreached_calls: BTreeSet::new(),
+        own_parts: OwnParts::default(),
     };
-    for list in &program.complete_commands {
-        walk.list(list, Around::default());
-    }
-    walk.found
+    let lists = program.complete_commands.iter();
+    walk.list(lists.flat_map(|list| &list.0), Around::default());
+    walk.finished()
 }
 
 /// What the commands at hand stand in.
@@ -53,15 +59,28 @@ pub(super) fn functions(
 struct Around {
     /// The innermost function, as an index into the found ones.
     function: Option<usize>,
-    /// Whether they run only when something holds.
-    is_conditional: bool,
+    /// Whether they run only when something holds, or never.
+    ignored: Ignored,
 }
 
 impl Around {
-    fn conditional(self, is_conditional: bool) -> Self {
+    fn at_least(self, ignored: Ignored) -> Self {
         Self {
-            is_conditional: self.is_conditional || is_conditional,
+            ignored: self.ignored.max(ignored),
             ..self
+        }
+    }
+
+    fn is_unreached(self) -> bool {
+        self.ignored == Ignored::Always
+    }
+
+    /// Whether what is defined or called here ever runs.
+    fn left_out(self) -> LeftOut {
+        if self.is_unreached() {
+            LeftOut::always(UNREACHED)
+        } else {
+            LeftOut::default()
         }
     }
 }
@@ -71,12 +90,39 @@ struct Walk<'a> {
     script: &'a Script<'a>,
     vocabulary: &'a Vocabulary<'a>,
     found: Vec<Function>,
+    /// The commands that are called outside of functions, where the script gets and where it does not.
+    reached_calls: BTreeSet<String>,
+    unreached_calls: BTreeSet<String>,
+    own_parts: OwnParts,
 }
 
 impl Walk<'_> {
-    fn list(&mut self, list: &CompoundList, around: Around) {
-        for item in &list.0 {
+    /// The functions, those left out that are called only where the script never gets.
+    fn finished(mut self) -> Vec<Function> {
+        let within = self
+            .found
+            .iter()
+            .flat_map(|function| function.calls.clone());
+        self.reached_calls.extend(within);
+        let cut_off: BTreeSet<_> = self
+            .unreached_calls
+            .difference(&self.reached_calls)
+            .collect();
+        for function in &mut self.found {
+            if cut_off.contains(&function.name) && function.words.is_empty() {
+                function.left_out = LeftOut::always(UNREACHED);
+            }
+        }
+        self.found
+    }
+
+    fn list<'l>(&mut self, items: impl IntoIterator<Item = &'l CompoundListItem>, around: Around) {
+        let mut around = around;
+        for item in items {
             self.and_or(&item.0, around);
+            if leaves(&item.0) && !self.own_parts.may_run() {
+                around = around.at_least(Ignored::Always);
+            }
         }
     }
 
@@ -84,7 +130,7 @@ impl Walk<'_> {
         self.pipeline(&list.first, around);
         for next in &list.additional {
             let (AndOr::And(next) | AndOr::Or(next)) = next;
-            self.pipeline(next, around.conditional(true));
+            self.pipeline(next, around.at_least(Ignored::Sometimes));
         }
     }
 
@@ -101,27 +147,27 @@ impl Walk<'_> {
                 self.command(&process.body, around);
             }
             Command::Compound(command, _) => self.compound(command, around),
-            Command::Function(function) => self.function(function),
+            Command::Function(function) => self.function(function, around),
         }
     }
 
     fn compound(&mut self, command: &CompoundCommand, around: Around) {
-        for (list, is_conditional) in parts(command) {
-            self.list(list, around.conditional(is_conditional));
+        for (list, ignored) in parts(command) {
+            self.list(&list.0, around.at_least(ignored));
         }
     }
 
-    fn function(&mut self, definition: &FunctionDefinition) {
-        let function = self.described(definition);
+    fn function(&mut self, definition: &FunctionDefinition, around: Around) {
+        let function = self.described(definition, around.left_out());
         let inside = Around {
             function: Some(self.found.len()),
-            is_conditional: false,
+            ignored: Ignored::Never,
         };
         self.found.push(function);
         self.compound(&definition.body.0, inside);
     }
 
-    fn described(&self, definition: &FunctionDefinition) -> Function {
+    fn described(&self, definition: &FunctionDefinition, left_out: LeftOut) -> Function {
         let name = &definition.fname.value;
         let place = self.place(&definition.fname);
         let bats_test = self.script.test(name, place.line);
@@ -131,6 +177,7 @@ impl Walk<'_> {
             body: definition.body.to_string(),
             name: bats_test.unwrap_or_else(|| name.clone()),
             place,
+            left_out,
             ..Function::default()
         }
     }
@@ -147,8 +194,12 @@ impl Walk<'_> {
             return;
         };
         let words = words(name, command);
+        if around.function.is_none() {
+            self.own_parts.note(&words, command);
+        }
         if self.vocabulary.helpers.contains(&name.value.as_str()) {
-            self.found.push(case(&words, self.place(name)));
+            let case = case(&words, self.place(name), around.left_out());
+            self.found.push(case);
         }
         self.within_function(&words, around);
     }
@@ -160,8 +211,18 @@ impl Walk<'_> {
         let is_skip = self.script.is_bats && name == SKIP;
         let function = around.function.and_then(|index| self.found.get_mut(index));
         let Some(function) = function else {
+            let calls = if around.is_unreached() {
+                &mut self.unreached_calls
+            } else {
+                &mut self.reached_calls
+            };
+            calls.insert(name.clone());
             return;
         };
+        if around.is_unreached() {
+            function.idle += usize::from(is_assertion);
+            return;
+        }
         function.calls.insert(name.clone());
         if is_assertion {
             let says = Says::WhatAHelperChecks;
@@ -174,63 +235,21 @@ impl Walk<'_> {
 }
 
 fn skipped(around: Around) -> Ignored {
-    if around.is_conditional {
-        Ignored::Sometimes
-    } else {
+    if around.ignored == Ignored::Never {
         Ignored::Always
+    } else {
+        Ignored::Sometimes
     }
 }
 
 /// The call of a helper. Its words are its name, so a changed call is another one.
-fn case(words: &[String], place: Place) -> Function {
+fn case(words: &[String], place: Place, left_out: LeftOut) -> Function {
     Function {
         name: words.join(" "),
         place,
         is_test: true,
         words: words.to_vec(),
+        left_out,
         ..Function::default()
     }
-}
-
-/// The name of the command and its arguments as they are written, without redirections.
-fn words(name: &Word, command: &SimpleCommand) -> Vec<String> {
-    let behind = command.suffix.iter().flat_map(|suffix| &suffix.0);
-    let arguments = behind.filter_map(|item| match item {
-        CommandPrefixOrSuffixItem::Word(word)
-        | CommandPrefixOrSuffixItem::AssignmentWord(_, word) => Some(word.value.clone()),
-        CommandPrefixOrSuffixItem::ProcessSubstitution(..) => Some(item.to_string()),
-        CommandPrefixOrSuffixItem::IoRedirect(_) => None,
-    });
-    once(name.value.clone()).chain(arguments).collect()
-}
-
-/// The commands in a compound one, and whether they run only when something holds.
-fn parts(command: &CompoundCommand) -> Vec<(&CompoundList, bool)> {
-    let (always, sometimes) = match command {
-        CompoundCommand::BraceGroup(group) => (Some(&group.list), Vec::new()),
-        CompoundCommand::Subshell(group) => (Some(&group.list), Vec::new()),
-        CompoundCommand::ForClause(each) => (None, vec![&each.body.list]),
-        CompoundCommand::ArithmeticForClause(each) => (None, vec![&each.body.list]),
-        CompoundCommand::WhileClause(repeat) | CompoundCommand::UntilClause(repeat) => {
-            (Some(&repeat.0), vec![&repeat.1.list])
-        }
-        CompoundCommand::IfClause(choice) => (Some(&choice.condition), branches(choice)),
-        CompoundCommand::CaseClause(choice) => {
-            let cases = choice.cases.iter().filter_map(|case| case.cmd.as_ref());
-            (None, cases.collect())
-        }
-        CompoundCommand::Arithmetic(_)
-        | CompoundCommand::Coprocess(_)
-        | CompoundCommand::ExtendedTest(_) => (None, Vec::new()),
-    };
-    let always = always.into_iter().map(|list| (list, false));
-    let sometimes = sometimes.into_iter().map(|list| (list, true));
-    always.chain(sometimes).collect()
-}
-
-/// What stands behind the first condition.
-fn branches(choice: &IfClauseCommand) -> Vec<&CompoundList> {
-    let others = choice.elses.iter().flatten();
-    let others = others.flat_map(|other| other.condition.iter().chain([&other.body]));
-    once(&choice.then).chain(others).collect()
 }

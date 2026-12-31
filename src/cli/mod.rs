@@ -125,6 +125,7 @@ fn check(arguments: &Arguments) -> Result<Report, Failure> {
             (Language::Python, &python),
             (Language::Shell, &shell),
         ],
+        run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
         rules: &settings,
         settings_file: arguments.config.is_none().then_some(DEFAULT_FILE),
     };

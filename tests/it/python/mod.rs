@@ -136,7 +136,8 @@ fn a_method_is_known_by_its_class() {
     let (one, three) = ("assert a", "assert a; assert b; assert c");
     let (new_one, new_three) = ("f(); assert a", "f(); assert a; assert b; assert c");
     let method = |body: &str| format!("    def test_x(self):\n        {body}\n");
-    let classes = |a: &str, b: &str| format!("class A:\n{}class B:\n{}", method(a), method(b));
+    let classes =
+        |a: &str, b: &str| format!("class TestA:\n{}class TestB:\n{}", method(a), method(b));
     assert_eq!(
         changed(
             &[("test_a.py", &classes(one, three))],
@@ -144,7 +145,8 @@ fn a_method_is_known_by_its_class() {
         ),
         ["fewer_assertions test_x test_a.py:5 new 3->1 assertions"]
     );
-    let beside = |a: &str, b: &str| format!("class A:\n{}def test_x(self):\n    {b}\n", method(a));
+    let beside =
+        |a: &str, b: &str| format!("class TestA:\n{}def test_x(self):\n    {b}\n", method(a));
     assert_eq!(
         changed(
             &[("test_a.py", &beside(one, three))],

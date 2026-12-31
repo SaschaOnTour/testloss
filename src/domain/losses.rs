@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use contracts::{ensures, requires};
 
 use super::finding::{Count, Finding, Kind, NewHelper, Revision, Unit, all_fell};
-use super::function::{Function, Ignored, Says};
+use super::function::{Function, Says};
 use super::pairing::Pair;
 use super::tables;
 
@@ -40,6 +40,7 @@ fn on(function: &Function, kind: Kind) -> Finding {
         count: None,
         new_helpers: Vec::new(),
         perhaps_now: None,
+        because: None,
     }
 }
 
@@ -50,8 +51,14 @@ fn attribute_lost(Pair { before, after }: Pair) -> Option<Finding> {
 }
 
 fn ignored(Pair { before, after }: Pair) -> Option<Finding> {
-    let switched_off = after.ignored != Ignored::Never && after.ignored > before.ignored;
-    switched_off.then(|| on(after, Kind::TestIgnored))
+    let is_marked = after.ignored > before.ignored;
+    let is_left_out = after.left_out.ignored > before.left_out.ignored.max(before.ignored);
+    let because = is_left_out.then(|| after.left_out.because.clone());
+    let is_switched_off = before.is_test && (is_marked || is_left_out);
+    is_switched_off.then(|| Finding {
+        because: because.filter(|_| !is_marked),
+        ..on(after, Kind::TestIgnored)
+    })
 }
 
 fn should_panic_lost(Pair { before, after }: Pair) -> Option<Finding> {
@@ -65,8 +72,16 @@ fn assertions(pair: Pair, helpers: &Helpers) -> Option<Finding> {
     Some(Finding {
         count: Some(count),
         new_helpers: new_helpers(pair, helpers),
+        because: more_idle(pair),
         ..on(pair.after, kind)
     })
+}
+
+/// Says that assertions are still there which no longer count.
+fn more_idle(Pair { before, after }: Pair) -> Option<String> {
+    let more = after.idle.saturating_sub(before.idle);
+    let because = "assertions that are never reached or compare constants are not counted, here";
+    (more > 0).then(|| format!("{because} {more}"))
 }
 
 fn cases(pair: Pair) -> Option<Finding> {

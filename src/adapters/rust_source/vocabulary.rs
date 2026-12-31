@@ -40,6 +40,29 @@ impl Vocabulary {
     }
 }
 
+/// Whether an assertion macro compares nothing but constants. One about `false` checks something: that
+/// it is never reached.
+pub(super) fn is_idle(name: &str, arguments: &Group) -> bool {
+    let compared = if ASSERTION_PREFIXES.contains(&name) {
+        1
+    } else if name.ends_with("_eq") || name.ends_with("_ne") {
+        2
+    } else {
+        return false;
+    };
+    let tokens: Vec<_> = arguments.stream().into_iter().collect();
+    let mut compared = tokens.split(|token| is_punct(token, ',')).take(compared);
+    compared.all(is_constant)
+}
+
+fn is_constant(argument: &[TokenTree]) -> bool {
+    argument.iter().all(|token| match token {
+        TokenTree::Ident(word) => word == "true",
+        TokenTree::Literal(_) | TokenTree::Punct(_) => true,
+        TokenTree::Group(_) => false,
+    })
+}
+
 fn has_bool_argument(arguments: &Group) -> bool {
     let tokens: Vec<_> = arguments.stream().into_iter().collect();
     let mut arguments = tokens.split(|token| is_punct(token, ','));

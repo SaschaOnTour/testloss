@@ -29,6 +29,7 @@ wrote it.
   file. Nothing is left out in silence, and nothing panics on purpose.
 - Test names say what holds, not what is called.
 - A new language is an adapter that implements `SourceReader`, a rule in `settings` for its files, a
-  line in `cli`, and its edges in `rustqual.toml`. It also needs a dialect in
-  `tests/it/property/dialects.rs` and a target in `fuzz/`.
+  line in `cli`, `RunRules` if other files say what a test run takes in, and its edges in
+  `rustqual.toml`. It also needs a dialect in `tests/it/property/dialects.rs` and a target in
+  `fuzz/`.
 - `ridx` answers questions about the code and serves as the language server.

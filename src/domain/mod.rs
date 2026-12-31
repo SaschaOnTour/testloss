@@ -9,6 +9,7 @@ mod losses;
 mod multiset;
 mod pairing;
 mod renames;
+pub(crate) mod source;
 mod successors;
 mod tables;
 

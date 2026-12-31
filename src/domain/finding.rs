@@ -129,6 +129,9 @@ pub(crate) struct Finding {
     /// A new call of a helper that this one may have become. That is a guess, so the finding stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) perhaps_now: Option<Named>,
+    /// What a reader does not see at the test.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) because: Option<String>,
 }
 
 /// Whether every finding that counts something counts less than before (INV-12).

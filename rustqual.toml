@@ -169,8 +169,8 @@ reason = "The parser can be exchanged without touching what a loss is"
 name = "configuration_format_only_in_its_adapter"
 forbid_path_prefix = ["toml::", "globset::"]
 forbidden_in = ["src/**"]
-except = ["src/adapters/settings/**"]
-reason = "How the configuration is written concerns nobody else"
+except = ["src/adapters/settings/**", "src/adapters/rust_source/manifest.rs"]
+reason = "How the configuration is written concerns nobody else, and Cargo.toml is read in one place"
 
 [[architecture.pattern]]
 name = "json_only_in_report"

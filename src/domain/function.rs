@@ -14,7 +14,7 @@ pub(crate) struct Place {
 pub(crate) enum Ignored {
     #[default]
     Never,
-    /// Through `cfg_attr`, so only in some builds.
+    /// Under a condition, so only in some builds or runs.
     Sometimes,
     Always,
 }
@@ -54,8 +54,13 @@ pub(crate) struct Function {
     /// Whether the test harness runs it by itself.
     pub(crate) has_test_attribute: bool,
     pub(crate) ignored: Ignored,
+    /// Whether something other than a mark leaves it out.
+    pub(crate) left_out: LeftOut,
     pub(crate) should_panic: bool,
     pub(crate) assertions: Vec<Assertion>,
+    /// How many assertions stand there that are never reached or compare constants. They check
+    /// nothing, and are not among the others.
+    pub(crate) idle: usize,
     /// The arrays in the body that stand in no assertion.
     pub(crate) tables: Vec<Table>,
     /// How many `#[case]` attributes it has.
@@ -77,5 +82,30 @@ impl Function {
     /// How many of its assertions say `what`.
     pub(crate) fn saying(&self, what: Says) -> usize {
         self.assertions.iter().filter(|a| a.says == what).count()
+    }
+}
+
+/// Whether something is left out of a normal run by what stands elsewhere, and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) ignored: Ignored,
+    pub(crate) because: String,
+}
+
+impl LeftOut {
+    pub(crate) fn always(because: impl Into<String>) -> Self {
+        Self {
+            ignored: Ignored::Always,
+            because: because.into(),
+        }
+    }
+
+    /// The worse of the two, and this one if they are equal.
+    pub(crate) fn or_worse(self, other: Self) -> Self {
+        if other.ignored > self.ignored {
+            other
+        } else {
+            self
+        }
     }
 }

@@ -5,17 +5,24 @@
 //! The tree is only built to tell whether the file is Rust at all.
 
 mod attributes;
+mod cfg;
+mod files;
+mod flow;
 mod items;
+mod manifest;
 mod parse;
 mod text;
 mod vocabulary;
 mod walk;
 
+use manifest::Package;
 pub(crate) use vocabulary::Vocabulary;
 
 use crate::domain::files::File;
-use crate::domain::function::Function;
-use crate::ports::source_reader::{SourceReader, Unreadable};
+use crate::domain::function::LeftOut;
+use crate::domain::source::{ByFile, Source, taken_in};
+use crate::ports::run_rules::RunRules;
+use crate::ports::source_reader::{SourceReader, Unreadable, all_or_unreadable};
 
 /// Reads Rust.
 #[derive(Debug, Default)]
@@ -24,8 +31,37 @@ pub(crate) struct RustReader {
 }
 
 impl SourceReader for RustReader {
-    fn functions(&self, file: &File) -> Result<Vec<Function>, Unreadable> {
+    fn source(&self, file: &File) -> Result<Source, Unreadable> {
         let tokens = parse::tokens(file)?;
-        Ok(walk::functions(tokens, &file.path, &self.vocabulary))
+        Ok(walk::source(tokens, &file.path, &self.vocabulary))
     }
 }
+
+impl RunRules for RustReader {
+    fn is_manifest(&self, path: &str) -> bool {
+        path.rsplit('/').next() == Some(manifest::NAME)
+    }
+
+    /// The files that no crate takes in, or only under a condition. Where there is no package,
+    /// nothing says so, and no file is left out.
+    fn left_out(&self, sources: &[Source], manifests: &[&File]) -> Result<ByFile, Vec<Unreadable>> {
+        let packages = all_or_unreadable(manifests.iter().map(|file| Package::read(file)))?;
+        let packages: Vec<_> = packages.into_iter().flatten().collect();
+        let root = |source: &Source| match Package::owner(&packages, &source.file) {
+            Some(package) => package.root(&source.file),
+            None => Some(LeftOut::default()),
+        };
+        let roots = sources
+            .iter()
+            .filter_map(|source| Some((source.file.clone(), root(source)?)));
+        let taken_in = taken_in(sources, &roots.collect());
+        let of_file = |source: &Source| {
+            let known = taken_in.get(&source.file).cloned();
+            let left_out = known.unwrap_or_else(|| LeftOut::always(NO_MOD));
+            (source.file.clone(), left_out)
+        };
+        Ok(sources.iter().map(of_file).collect())
+    }
+}
+
+const NO_MOD: &str = "no `mod` takes this file into a crate";

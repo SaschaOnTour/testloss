@@ -6,6 +6,8 @@ use crate::domain::function::Says;
 
 const TEST_PREFIX: &str = "test";
 const ASSERTION_PREFIX: &str = "assert";
+/// What `pytest` has for an error or a warning that has to come.
+const EXPECTATIONS: [&str; 3] = ["raises", "warns", "deprecated_call"];
 
 /// The methods of `unittest` that say what a value is, or which error comes.
 const NAME_A_VALUE: [&str; 15] = [
@@ -59,7 +61,9 @@ pub(super) struct Vocabulary<'a> {
 
 impl Vocabulary<'_> {
     pub(super) fn is_assertion(self, name: &str) -> bool {
-        name.starts_with(ASSERTION_PREFIX) || self.assertions.iter().any(|a| a == name)
+        name.starts_with(ASSERTION_PREFIX)
+            || EXPECTATIONS.contains(&name)
+            || self.assertions.iter().any(|a| a == name)
     }
 }
 
@@ -72,10 +76,23 @@ pub(super) fn last_name(expression: &Expr) -> Option<&str> {
     }
 }
 
+/// Whether `function` is `name` itself or `module.name`, and not the method of some object.
+pub(super) fn is_from(function: &Expr, module: &str, name: &str) -> bool {
+    match function {
+        Expr::Name(own) => own.id == name,
+        Expr::Attribute(own) => {
+            let of = own.value.as_name_expr();
+            own.attr.id == name && of.is_some_and(|of| of.id == module)
+        }
+        _ => false,
+    }
+}
+
 /// What the call of the assertion `name` says. `assertEqual(x, True)` says no more than
 /// `assertTrue(x)`.
 pub(super) fn call_says(name: &str, call: &ExprCall) -> Says {
-    if NAME_A_VALUE.contains(&name)
+    let names_a_value = NAME_A_VALUE.contains(&name) || EXPECTATIONS.contains(&name);
+    if names_a_value
         && !call
             .arguments
             .args
@@ -83,11 +100,44 @@ pub(super) fn call_says(name: &str, call: &ExprCall) -> Says {
             .any(Expr::is_boolean_literal_expr)
     {
         Says::WhatAValueIs
-    } else if NAME_A_VALUE.contains(&name) || NAME_A_CONDITION.contains(&name) {
+    } else if names_a_value || NAME_A_CONDITION.contains(&name) {
         Says::ThatAConditionHolds
     } else {
         Says::WhatAHelperChecks
     }
+}
+
+/// Whether the call of an assertion compares nothing but constants.
+pub(super) fn is_idle_call(name: &str, call: &ExprCall) -> bool {
+    let arguments = &call.arguments.args;
+    let holds = |index: usize| arguments.get(index).is_some_and(is_constant);
+    let is = |value: bool| {
+        let first = arguments.first().and_then(Expr::as_boolean_literal_expr);
+        first.is_some_and(|literal| literal.value == value)
+    };
+    match name {
+        "assertTrue" => is(true),
+        "assertFalse" => is(false),
+        "assertIsNone" | "assertIsNotNone" => holds(0),
+        _ if NAME_A_VALUE.contains(&name) || NAME_A_CONDITION.contains(&name) => {
+            holds(0) && holds(1)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an `assert` holds whatever the code does. `assert False` checks something: that it is
+/// never reached.
+pub(super) fn is_idle(test: &Expr) -> bool {
+    match test {
+        Expr::BooleanLiteral(literal) => literal.value,
+        Expr::Compare(compare) => compare.operands.iter().all(is_constant),
+        _ => false,
+    }
+}
+
+fn is_constant(expression: &Expr) -> bool {
+    expression.is_literal_expr()
 }
 
 /// What an `assert` statement says: `a == b` and `a is b` name a value, everything else holds for

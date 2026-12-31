@@ -148,6 +148,7 @@ fn the_contracts_can_tell_right_from_wrong() {
         }),
         new_helpers: Vec::new(),
         perhaps_now: None,
+        because: None,
     };
     assert!(all_fell(&[count(2, 1), count(1, 0)]));
     assert!(!all_fell(&[count(2, 1), count(1, 1)]));

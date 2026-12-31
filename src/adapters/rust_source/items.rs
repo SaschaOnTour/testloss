@@ -15,6 +15,10 @@ pub(super) enum Item<'t> {
         name: &'t Ident,
         body: &'t Group,
     },
+    /// `mod name;`
+    File {
+        name: &'t Ident,
+    },
     /// `name!(…)`
     Macro {
         name: &'t Ident,
@@ -25,6 +29,8 @@ pub(super) enum Item<'t> {
         name: &'t Ident,
         arguments: &'t Group,
     },
+    /// What stands under `if false` or `while false`.
+    NeverRun(&'t Group),
     Group(&'t Group),
 }
 
@@ -84,6 +90,7 @@ fn step(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
         TokenTree::Ident(word) if word == "fn" => function(tokens),
         TokenTree::Ident(word) if word == "mod" => module(tokens),
         TokenTree::Ident(word) if word == "pub" => Some(visibility(tokens)),
+        TokenTree::Ident(word) if word == "if" || word == "while" => never_run(tokens),
         TokenTree::Ident(word) => macro_call(word, tokens).or_else(|| call(word, tokens)),
         TokenTree::Group(group) => Some((Step::Item(Item::Group(group)), ONE)),
         // The `"C"` of `extern "C" fn`.
@@ -114,8 +121,28 @@ fn visibility(tokens: &[TokenTree]) -> (Step<'_>, usize) {
 
 fn module(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
     let name = ident(tokens.get(1))?;
-    let body = group(tokens.get(TWO), Delimiter::Brace)?;
-    Some((Step::Item(Item::Module { name, body }), THREE))
+    let end = tokens.get(TWO)?;
+    let item = match group(Some(end), Delimiter::Brace) {
+        Some(body) => Item::Module { name, body },
+        None if is_punct(end, ';') => Item::File { name },
+        None => return None,
+    };
+    Some((Step::Item(item), THREE))
+}
+
+fn never_run(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
+    let is_false = ident(tokens.get(1)).is_some_and(|word| word == "false");
+    let body = group(tokens.get(TWO), Delimiter::Brace).filter(|_| is_false)?;
+    Some((Step::Item(Item::NeverRun(body)), THREE))
+}
+
+/// The contents of the `#![…]` that a file or a block begins with.
+pub(super) fn inner_attributes(tokens: &[TokenTree]) -> Vec<&Group> {
+    let attributes = tokens.chunks(THREE).map_while(|chunk| match chunk {
+        [hash, _, content] if is_punct(hash, '#') => group(Some(content), Delimiter::Bracket),
+        _ => None,
+    });
+    attributes.collect()
 }
 
 fn macro_call<'t>(name: &'t Ident, tokens: &'t [TokenTree]) -> Option<(Step<'t>, usize)> {
@@ -180,7 +207,7 @@ fn outside_angles(tokens: &[TokenTree], wanted: impl Fn(&TokenTree) -> bool) -> 
     None
 }
 
-fn is_brace(token: &TokenTree) -> bool {
+pub(super) fn is_brace(token: &TokenTree) -> bool {
     matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
 }
 

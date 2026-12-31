@@ -83,16 +83,28 @@ that includes one form that is valid: the patterns of a `case` within `$(…)` h
 | test vanished | fewer tests of a name than before, wherever they stand |
 | asserting helper vanished | the same for a function that asserts and is no test |
 | test attribute lost | the function is there, but no longer runs as a test |
-| test ignored | newly `#[ignore]`, `skip`, `xfail` and the like, also from "sometimes" to "always" |
+| test ignored | it is still there but no longer runs, or not always: newly `#[ignore]`, `skip`, `xfail`, or one of the ways below |
 | `should_panic` lost | |
-| fewer assertions | in the same test; a helper it now calls and that asserts is named beside it |
+| fewer assertions | in the same test, where one that is never reached or compares constants does not count; a helper it now calls and that asserts is named beside it |
 | weaker assertions | as many as before, but fewer that say what a value is: `assert_eq!` became `assert!` |
 | fewer cases | Rust: rows taken out of a table in a test, or `#[case]` above it |
 | snapshot deleted, changed | `*.snap`, without the header that `insta` writes |
 | test data deleted, lost lines | the files that the configuration names |
 
 A test that has another name but the same body, or that holds every assertion of the old one, is
-listed as renamed and is no finding.
+listed as renamed and is no finding. A test file that is split into several is no finding either.
+
+Where the cause is not at the test itself, the report names it:
+
+```text
+tests/it/orders.rs:12
+  an_empty_order_is_refused: test ignored
+  because: no `mod` takes this file into a crate
+```
+
+An assertion that is never reached stands behind a `return` that always comes, or under `if false`.
+One that compares constants is `assert!(true)` or `assert_eq!(1, 1)`. `assert!(false)` counts, since
+it checks that nothing gets there.
 
 ### Rust
 
@@ -104,12 +116,21 @@ A table is an array or `vec![…]` in the body of a test, outside its assertions
 the array of the new test that shares the most rows with it, and reported if that one is shorter.
 One of which no row is left is not reported, since it cannot be told what became of it.
 
+A test does not run if a `cfg` at it, its module or its file never holds in a test run, and only
+sometimes if that depends on the build, as `cfg(unix)` and `cfg(feature = "…")` do. It does not run
+either if no `mod`, `#[path]` or `include!` takes its file into a crate, or if `Cargo.toml` sets
+`test = false` for the target or `autotests = false`. A file with no package above it is not judged.
+
 ### Python
 
 The files are `test_*.py` and `*_test.py`. A test is a function or method whose name begins with
-`test`. An assertion is an `assert` statement or a call of a name that begins with `assert`. A
-decorator of `unittest` or `pytest` switches a test off, and so does one on its class, or
-`pytestmark` in its class or file.
+`test`. An assertion is an `assert` statement, a call of a name that begins with `assert`, or
+`raises`, `warns` and `deprecated_call` of `pytest`.
+
+A decorator of `unittest` or `pytest` switches a test off, and so does one on its class, or
+`pytestmark` in its class or file. So do `__test__ = False`, a `skip` or `importorskip` outside any
+function, `collect_ignore` in a `conftest.py`, a later definition of the same name, and a class
+without a base whose name does not begin with `Test`.
 
 ### Shell
 
@@ -124,6 +145,10 @@ scripts/hook-tests.sh:412 (in main)
   expect pass "a file outside the project": test vanished
   perhaps changed into: expect block "a file outside the project" (scripts/hook-tests.sh:415)
 ```
+
+What stands behind an `exit` outside any function does not run, and neither does a `test_` function
+that is only called there. A script that writes a file and has a shell run it may run parts of
+itself in that way, so its `exit` is not taken for the end.
 
 ## Configuration
 
@@ -165,8 +190,14 @@ configuration itself.
 - **Assertions behind the macros or functions of a project**, unless the configuration names them.
 - **A check made without an assertion,** such as `expect_err` or `panic!` in Rust and `[ … ]` in
   bats, when the test itself remains.
-- **A test left early:** `return` or `skipTest(…)` in a body, or a `skip` in a parameter of
-  `pytest`.
+- **A test left early under a condition:** a `return` or `skipTest(…)` under an `if`, a
+  `std::process::exit`, or a `skip` in a parameter of `pytest`.
+- **A rewritten expectation** in an inline snapshot of `insta`. It is another expected value.
+- **Tests a build or a call leaves out** in other ways: `harness = false`, `members` and `exclude` of
+  a workspace, modules made by a macro, and the options of `pytest` in `pytest.ini` or
+  `pyproject.toml`, such as `python_classes`, `testpaths`, `--ignore` and `--deselect`. The tests in `examples` and
+  `benches` are taken to run, though a plain `cargo test` leaves them out.
+- **A comparison of constants in shell.**
 - **Tests that are generated:** functions a macro puts together, and shell cases made in a loop.
 - **Shell cases of a helper nobody configured,** and calls within `$(…)`.
 - **Doc tests.**

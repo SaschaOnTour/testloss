@@ -6,7 +6,7 @@ use super::{NONE, changed};
 fn a_test_can_be_switched_off_by_itself_or_by_its_class() {
     let source = |class: &str, method: &str| {
         format!(
-            "{class}class T:\n    class Inner:\n        {method}def test_a(self):\n            pass\n"
+            "{class}class TestT:\n    class TestInner:\n        {method}def test_a(self):\n            pass\n"
         )
     };
     let plain = source("", "");
@@ -48,7 +48,8 @@ fn a_test_can_be_switched_off_by_itself_or_by_its_class() {
 
 #[test]
 fn the_strongest_mark_counts_and_only_for_what_it_stands_at() {
-    let class = "class A:\n    def test_a(self): pass\nclass B:\n    def test_b(self): pass\n";
+    let class =
+        "class TestA:\n    def test_a(self): pass\nclass TestB:\n    def test_b(self): pass\n";
     let old = format!("def test_c(): pass\n{class}");
     let marks = "@skip\n@patch\n";
     let new = format!("def test_c(): pass\n{marks}{class}");
@@ -79,7 +80,7 @@ fn the_strongest_mark_counts_and_only_for_what_it_stands_at() {
 #[test]
 fn a_mark_can_switch_off_a_whole_class_or_file() {
     let marked = |file: &str, class: &str| {
-        format!("{file}\nclass T:\n    {class}\n    def test_a(self): pass\n")
+        format!("{file}\nclass TestT:\n    {class}\n    def test_a(self): pass\n")
     };
     let after = |file: &str, class: &str| {
         let (old, new) = (marked("x = 1", "x = 1"), marked(file, class));

@@ -7,8 +7,8 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuildError, ThreadPoolBuilder};
 
 use crate::domain::files::File;
-use crate::domain::function::Function;
-use crate::ports::source_reader::{Reading, SourceReader, Unreadable};
+use crate::domain::source::Source;
+use crate::ports::source_reader::{Reading, SourceReader, Unreadable, all_or_unreadable};
 
 /// The threads the files are read on.
 #[derive(Debug)]
@@ -38,32 +38,9 @@ impl Reading for SideBySide {
         &self,
         reader: &dyn SourceReader,
         files: &[&File],
-    ) -> Result<Vec<Function>, Vec<Unreadable>> {
-        let read = || {
-            files
-                .par_iter()
-                .map(|file| reader.functions(file))
-                .collect()
-        };
-        together(self.threads.install(read))
-    }
-}
-
-/// All functions, or everything that could not be read (INV-8).
-fn together(
-    files: Vec<Result<Vec<Function>, Unreadable>>,
-) -> Result<Vec<Function>, Vec<Unreadable>> {
-    let mut functions = Vec::new();
-    let mut unreadable = Vec::new();
-    for file in files {
-        match file {
-            Ok(found) => functions.extend(found),
-            Err(error) => unreadable.push(error),
-        }
-    }
-    if unreadable.is_empty() {
-        Ok(functions)
-    } else {
-        Err(unreadable)
+    ) -> Result<Vec<Source>, Vec<Unreadable>> {
+        let read = || files.par_iter().map(|file| reader.source(file)).collect();
+        let read: Vec<_> = self.threads.install(read);
+        all_or_unreadable(read)
     }
 }

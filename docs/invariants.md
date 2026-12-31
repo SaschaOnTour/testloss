@@ -1,6 +1,6 @@
 # What must always hold
 
-Each rule comes from the build order (`AUFTRAG.md`, `NACHTRAG.md`, `NACHTRAG-2.md`) and not from the
+Each rule comes from the build order (`AUFTRAG.md`, `NACHTRAG.md`, `NACHTRAG-2.md`) or from the owner's later word, and not from the
 code. Its ID stands at the code that keeps it and at a test that would fail without it; `scripts/check_docs.py`
 sees to both.
 
@@ -20,6 +20,7 @@ sees to both.
 | INV-10 | The only program started is `git`, nothing is written, and no network is used. | build order: runtime |
 | INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. | build order: "all its assertions stand in one new test" |
 | INV-12 | A finding with counts counts less after than before. | build order: "fewer"; addition 2 |
+| INV-13 | A test that still stands there but no longer runs is a loss, and so is an assertion that is no longer reached. Of several ways to a test the best one counts. | build order: "newly ignored tests"; owner's word of 2026-12-31 |
 
 ## Contracts
 
@@ -38,6 +39,7 @@ crate checks them and why.
 | `tables::fewer` | | the count falls | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall | INV-5, INV-12 |
 | `losses::vanished_test` | fewer of the name than before | | INV-12 |
+| `source::taken_in` | | each root is taken in, and at least as well as it stands there | INV-13 |
 | `files::losses` | | no more findings than old files; counts fall | INV-12 |
 | `files::snapshot_body` | | the end of the file, nothing else | INV-9 |
 | `Multiset::shared` | | not more than either side holds | INV-11 |

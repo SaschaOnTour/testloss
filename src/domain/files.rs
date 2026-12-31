@@ -109,6 +109,7 @@ fn on(file: &File, kind: Kind, revision: Revision) -> Finding {
         count: None,
         new_helpers: Vec::new(),
         perhaps_now: None,
+        because: None,
     }
 }
 

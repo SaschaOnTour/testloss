@@ -1,12 +1,14 @@
-//! Changes made at random: every loss is reported, and nothing else is (INV-1 to INV-5, INV-12).
+//! Changes made at random: every loss is reported, and nothing else is (INV-1 to INV-5, INV-12, INV-13).
 
 mod dialects;
+mod drawn;
 
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
 use dialects::{BATS, CALLS, PYTHON, RUST, SETTINGS};
+use drawn::{Change, change};
 
 use crate::support::{Repo, without_line};
 
@@ -20,12 +22,20 @@ struct Test {
     name: String,
     file: usize,
     should_panic: bool,
-    ignored: bool,
+    stopped: Stopped,
     has_attribute: bool,
     /// Of each assertion, whether it compares a value.
     assertions: Vec<bool>,
     /// The rows of a table in its body, if the language's tables are read.
     cases: usize,
+}
+
+/// What keeps a test from checking anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stopped {
+    No,
+    ByMark,
+    ByReturn,
 }
 
 /// How one language writes tests down.
@@ -52,52 +62,10 @@ enum Fate {
     Weakened,
     Shortened,
     WithFewerCases,
+    LeftEarly,
     Ignored,
     WithoutAttribute,
     WithoutShouldPanic,
-}
-
-fn fates() -> impl Strategy<Value = Fate> {
-    prop_oneof![
-        4 => Just(Fate::Kept),
-        2 => Just(Fate::Moved),
-        2 => Just(Fate::Renamed),
-        2 => Just(Fate::Deleted),
-        1 => Just(Fate::Weakened),
-        1 => Just(Fate::Shortened),
-        1 => Just(Fate::WithFewerCases),
-        1 => Just(Fate::Ignored),
-        1 => Just(Fate::WithoutAttribute),
-        1 => Just(Fate::WithoutShouldPanic),
-    ]
-}
-
-prop_compose! {
-    /// Few names, so that several tests share one.
-    fn tests(first_id: usize, prefix: &'static str)(
-        drawn in prop::collection::vec(
-            (
-                0..4_usize,
-                0..FILES,
-                any::<bool>(),
-                prop::collection::vec(any::<bool>(), 1..4),
-                1..4_usize,
-            ),
-            0..7,
-        )
-    ) -> Vec<Test> {
-        let numbered = drawn.into_iter().enumerate();
-        numbered.map(|(index, (name, file, should_panic, assertions, cases))| Test {
-            id: first_id + index,
-            name: format!("{prefix}_{name}"),
-            file,
-            should_panic,
-            ignored: false,
-            has_attribute: true,
-            assertions,
-            cases,
-        }).collect()
-    }
 }
 
 /// Applies the fate and says which finding it has to give, without its count of tests.
@@ -135,8 +103,12 @@ fn apply(test: &Test, fate: Fate) -> (Option<Test>, Option<String>) {
             new.cases -= 1;
             Some(format!("{}->{} cases", test.cases, new.cases))
         }
+        Fate::LeftEarly => {
+            new.stopped = Stopped::ByReturn;
+            Some(format!("{}->0 assertions", test.assertions.len()))
+        }
         Fate::Ignored => {
-            new.ignored = true;
+            new.stopped = Stopped::ByMark;
             Some("test_ignored".to_owned())
         }
         Fate::WithoutAttribute => {
@@ -237,26 +209,6 @@ fn as_files<'a>(rendered: &'a [(&'static str, String)]) -> Vec<(&'a str, &'a str
         .iter()
         .map(|(path, text)| (*path, text.as_str()))
         .collect()
-}
-
-/// Two sets of tests, and what becomes of the first.
-#[derive(Debug)]
-struct Change {
-    before: Vec<Test>,
-    fates: Vec<Fate>,
-    added: Vec<Test>,
-    turn: bool,
-}
-
-prop_compose! {
-    fn change()(
-        before in tests(0, "case"),
-        fates in prop::collection::vec(fates(), 7),
-        added in tests(100, "added"),
-        turn in any::<bool>(),
-    ) -> Change {
-        Change { before, fates, added, turn }
-    }
 }
 
 /// Each case is a repository of its own, so here there are few of them. CI asks for more through

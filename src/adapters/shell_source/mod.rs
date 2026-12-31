@@ -4,11 +4,14 @@
 //! that the configuration names.
 
 mod bats;
+mod own_parts;
 mod parse;
+mod parts;
 mod walk;
+mod words;
 
 use crate::domain::files::File;
-use crate::domain::function::Function;
+use crate::domain::source::Source;
 use crate::ports::path_rules::HelperNames;
 use crate::ports::source_reader::{SourceReader, Unreadable};
 
@@ -21,7 +24,7 @@ pub(crate) struct ShellReader<'a> {
 }
 
 impl SourceReader for ShellReader<'_> {
-    fn functions(&self, file: &File) -> Result<Vec<Function>, Unreadable> {
+    fn source(&self, file: &File) -> Result<Source, Unreadable> {
         let source = parse::text(file)?;
         let script = bats::script(&file.path, source);
         let program = parse::program(&file.path, &script.source)?;
@@ -29,6 +32,10 @@ impl SourceReader for ShellReader<'_> {
             helpers: self.names.helpers(&file.path),
             assertions: &self.assertions,
         };
-        Ok(walk::functions(&program, &file.path, &script, &vocabulary))
+        Ok(Source {
+            file: file.path.clone(),
+            functions: walk::functions(&program, &file.path, &script, &vocabulary),
+            parts: Vec::new(),
+        })
     }
 }

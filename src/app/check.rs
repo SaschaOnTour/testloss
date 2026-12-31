@@ -7,8 +7,10 @@ use crate::domain::files::{self, File};
 use crate::domain::finding::{Base, Compared, Counts, Finding, Read, Rename, Report, Sizes};
 use crate::domain::function::Function;
 use crate::domain::language::Language;
+use crate::domain::source::{self, ByFile, Source};
 use crate::ports::path_rules::{PathRules, Unused};
 use crate::ports::repository::{Repository, RepositoryError, Trees};
+use crate::ports::run_rules::RunRules;
 use crate::ports::source_reader::{Reading, SourceReader, Unreadable};
 
 /// What a check works with.
@@ -17,6 +19,8 @@ pub(crate) struct Check<'a> {
     pub(crate) reading: &'a dyn Reading,
     /// One reader for each language that is compared.
     pub(crate) readers: &'a [(Language, &'a dyn SourceReader)],
+    /// The rules of a test run, for each language that has some of its own.
+    pub(crate) run_rules: &'a [(Language, &'a dyn RunRules)],
     pub(crate) rules: &'a dyn PathRules,
     /// Where the repository keeps its own configuration, if that is the one in use.
     pub(crate) settings_file: Option<&'a str>,
@@ -127,20 +131,40 @@ impl Check<'_> {
         let mut all = Compilation::default();
         for (language, reader) in self.readers {
             let files = Sort::of(trees, |path| self.rules.language(path) == Some(*language));
-            let read = |files, tree: &str| {
-                let functions = self.reading.all(*reader, files);
+            let read = |sort: &[&File], all: &[File], tree: &str| {
+                let sources = self.reading.all(*reader, sort);
+                let functions = sources.and_then(|s| self.functions(*language, s, all));
                 functions.map_err(|files| CheckError::Unreadable {
                     tree: tree.to_owned(),
                     files,
                 })
             };
-            let before = read(&files.before, revision)?;
-            let after = read(&files.after, "the working tree")?;
+            let before = read(&files.before, &trees.before, revision)?;
+            let after = read(&files.after, &trees.after, "the working tree")?;
             all.add(*language, files.sizes(), compare(&before, &after));
             all.calls
                 .extend(before.iter().chain(&after).filter_map(call));
         }
         Ok(all)
+    }
+
+    /// The functions of one tree, each with whether a test run takes its file in.
+    fn functions(
+        &self,
+        language: Language,
+        sources: Vec<Source>,
+        tree: &[File],
+    ) -> Result<Vec<Function>, Vec<Unreadable>> {
+        let mut left_out = ByFile::new();
+        for (_, rules) in self.run_rules.iter().filter(|(of, _)| *of == language) {
+            let manifests = tree.iter().filter(|f| self.is_manifest(*rules, &f.path));
+            left_out.extend(rules.left_out(&sources, &manifests.collect::<Vec<_>>())?);
+        }
+        Ok(source::functions(sources, &left_out))
+    }
+
+    fn is_manifest(&self, rules: &dyn RunRules, path: &str) -> bool {
+        rules.is_manifest(path) && !self.rules.is_excluded(path)
     }
 
     fn trees(&self, revision: &str) -> Result<Trees, RepositoryError> {
@@ -149,6 +173,10 @@ impl Check<'_> {
                 || self.rules.is_snapshot(path)
                 || self.rules.is_test_data(path)
                 || self.settings_file == Some(path)
+                || self
+                    .run_rules
+                    .iter()
+                    .any(|(_, r)| self.is_manifest(*r, path))
         };
         self.repository.trees(revision, &wanted)
     }
