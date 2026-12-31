@@ -1,0 +1,13 @@
+/target
+/coverage.json
+/index.scip
+/.turtles
+*.profraw
+*.pending-snap
+__pycache__/
+.claude/settings.local.json
+.direnv/
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/Cargo.lock

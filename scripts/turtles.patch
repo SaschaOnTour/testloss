@@ -1,0 +1,4152 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -62,7 +62,7 @@
+ serde = { version = "1.0.229", features = ["derive"] }
+ serde_json = "1.0.157"
+ serial_test = { version = "3.5.0", default-features = false, features = ["file_locks"] }
+-syn = { version = "3.0.10", default-features = false, features = ["parsing", "printing", "full"] }
++syn = { version = "3.0.10", default-features = false, features = ["parsing", "printing", "full", "visit"] }
+ tempfile = "3.27.0"
+ thiserror = "2.0.21"
+ toml = "1.2.3"
+--- a/crates/turtles-cli/src/commands/run.rs
++++ b/crates/turtles-cli/src/commands/run.rs
+@@ -220,6 +220,7 @@
+         manifest_path: manifest_path.clone(),
+         enclosing_ceiling: Some(enclosing_ceiling),
+         output_root: Some(output_root.clone()),
++        scratch_reuse_dir: std::env::var_os("TURTLES_SCRATCH_REUSE_DIR").map(std::path::PathBuf::from),
+         ..pipeline::PipelineOptions::default()
+     };
+ 
+--- a/crates/turtles-cli/src/pipeline.rs
++++ b/crates/turtles-cli/src/pipeline.rs
+@@ -283,7 +283,7 @@
+ 
+     check_cancelled(cancel)?;
+     let mut scratch = if let Some(ref pool_dir) = options.scratch_reuse_dir {
+-        let reuse = prepare_reusable_scratch(
++        let mut reuse = prepare_reusable_scratch(
+             &workspace,
+             &ScratchReuseOptions {
+                 pool_dir: pool_dir.clone(),
+@@ -295,6 +295,8 @@
+             },
+             scratch_metrics,
+         )?;
++        // The next run compares every file anyway, so a run cut in its build leaves a folder it can go on with.
++        reuse.scratch.mark_ready()?;
+         reuse.scratch
+     } else {
+         prepare_scratch(
+@@ -1986,6 +1988,7 @@
+             max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+             timeout_multiplier: resolved.timeout_multiplier,
+             min_timeout_ms: resolved.min_timeout_ms,
++            one_test_per_process: true,
+             progress_sink,
+             progress_offset: stage1_descriptors.len() as u64,
+             viable_total: selected_viable as u64,
+--- a/crates/turtles-exec/src/baseline_excerpt.rs
++++ b/crates/turtles-exec/src/baseline_excerpt.rs
+@@ -3,11 +3,12 @@
+ use std::path::Path;
+
+ use turtles_model::{
+-    DEFAULT_MAX_DIAGNOSTIC_BYTES, MAX_BASELINE_STDERR_BYTES, sanitize_diagnostic_with_roots,
++    BaselineFailureError, DEFAULT_MAX_DIAGNOSTIC_BYTES, MAX_BASELINE_STDERR_BYTES, sanitize_diagnostic_with_roots,
+     strip_backtrace_lines,
+ };
+
+-use crate::baseline::BaselineTestFailure;
++use crate::ExecError;
++use crate::baseline::{BaselineTestFailure, DiscoveredBaselineTest};
+ use crate::process::IsolatedCommandOutput;
+
+ const MAX_EXCERPT_LINES: usize = 3;
+@@ -124,6 +125,63 @@
+     }
+ }
+
++/// A test that is red without a mutation says nothing about the mutant it was red for just before.
++pub(crate) fn red_without_mutation(test: &DiscoveredBaselineTest, words: &str) -> ExecError {
++    let detail = format!("{}, run again without a mutation: {words}", test.key);
++    BaselineFailureError::with_stderr_detail(detail.clone(), detail).into()
++}
++
++#[cfg(test)]
++pub(crate) mod proof {
++    use turtles_model::{OutcomeRecord, Verdict};
++
++    use crate::ExecError;
++
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    pub(crate) enum End {
++        Green,
++        Red,
++        Late,
++    }
++
++    /// The test a run started, whether with the mutation, and its end.
++    pub(crate) type Run = (String, bool, End);
++
++    /// Judges a mutant that `tests` reach once for each way the runs can end, and holds what was said of it against the runs it was said for.
++    pub(crate) fn holds_however_the_runs_end(tests: &[&str], mut judge: impl FnMut(Vec<End>) -> (Result<OutcomeRecord, ExecError>, Vec<Run>)) {
++        let mut ends = vec![End::Green; 8];
++        loop {
++            let (said, runs) = judge(ends.clone());
++            let last = runs.last().unwrap();
++            match &said {
++                Ok(outcome) if outcome.verdict == Verdict::Caught => {
++                    let test = outcome.killing_test.as_ref().unwrap().as_str().rsplit_once("demo::").unwrap().1.to_owned();
++                    let proof = [(test.clone(), true, End::Red), (test.clone(), false, End::Green), (test, true, End::Red)];
++                    assert!(runs.ends_with(&proof), "caught: {runs:?}");
++                }
++                Ok(outcome) if outcome.verdict == Verdict::Timeout => assert!(last.1 && last.2 == End::Late, "over its time: {runs:?}"),
++                Ok(outcome) => {
++                    assert_eq!(outcome.verdict, Verdict::Missed, "{runs:?}");
++                    for test in tests {
++                        let with_it = runs.iter().rfind(|run| run.0 == *test && run.1);
++                        assert_eq!(with_it.map(|run| run.2), Some(End::Green), "missed: {runs:?}");
++                    }
++                }
++                Err(err) => {
++                    assert!(matches!(err, ExecError::BaselineFailed(_)), "{err}: {runs:?}");
++                    assert!(err.to_string().contains(&last.0), "{err}: {runs:?}");
++                    assert!(!last.1 && last.2 != End::Green, "stopped: {runs:?}");
++                }
++            }
++            let Some(at) = ends[..runs.len()].iter().rposition(|end| *end != End::Late) else {
++                return;
++            };
++            ends[at] = if ends[at] == End::Green { End::Red } else { End::Late };
++            ends[at + 1..].fill(End::Green);
++        }
++    }
++}
++
+ pub(crate) fn is_generic_fallback_summary(summary: &str) -> bool {
+     summary.is_empty()
+         || summary == FALLBACK_NO_OUTPUT
+--- a/crates/turtles-exec/src/baseline.rs
++++ b/crates/turtles-exec/src/baseline.rs
+@@ -422,7 +422,7 @@
+             max_stdout_bytes: MAX_BUILD_STDOUT_BYTES,
+             max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+         };
+-        let list_out = runner.run_command(&list_spec, cancel)?;
++        let list_out = runner.run_command(&list_spec.through_test_runner(), cancel)?;
+         classify_list_output(&list_out, &target_label, &scratch_ws_root)?;
+ 
+         let (all_tests, bench_count) = parse_terse_list(&list_out.stdout);
+@@ -443,7 +443,7 @@
+             max_stdout_bytes: MAX_BUILD_STDOUT_BYTES,
+             max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+         };
+-        let ignored_out = runner.run_command(&ignored_spec, cancel)?;
++        let ignored_out = runner.run_command(&ignored_spec.through_test_runner(), cancel)?;
+         classify_list_output(&ignored_out, &target_label, &scratch_ws_root)?;
+ 
+         let (ignored_list, _) = parse_terse_list(&ignored_out.stdout);
+@@ -575,7 +575,8 @@
+         timeout: config.baseline_test_timeout,
+         max_stdout_bytes: MAX_BUILD_STDERR_BYTES,
+         max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+-    };
++    }
++    .through_test_runner();
+ 
+     let baseline_span = info_span!(
+         "exec.baseline_run",
+@@ -753,7 +754,7 @@
+         max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+     };
+ 
+-    let retry_res = runner.run_command(&retry_spec, cancel);
++    let retry_res = runner.run_command(&retry_spec.through_test_runner(), cancel);
+     if let Some(slot) = worker_tmp {
+         slot.clean_contents();
+     }
+--- a/crates/turtles-exec/src/cache/keys.rs
++++ b/crates/turtles-exec/src/cache/keys.rs
+@@ -1617,7 +1617,7 @@
+     fn verdict_cache_keys_isolate_all_13_operator_families_and_030_to_040_upgrade() {
+         use turtles_model::OperatorFamily;
+ 
+-        assert_eq!(OperatorFamily::ALL.len(), 13);
++        assert_eq!(OperatorFamily::ALL.len(), 18);
+         let dummy = CacheKey::try_from("1".repeat(64)).unwrap();
+         let fp = Fingerprint::try_from("2".repeat(64)).unwrap();
+         let make_env = |version: &str,
+--- a/crates/turtles-exec/src/const_fn_fallback/test_exec.rs
++++ b/crates/turtles-exec/src/const_fn_fallback/test_exec.rs
+@@ -121,7 +121,8 @@
+             timeout: Duration::from_millis(batch.total_timeout_ms.max(1)),
+             max_stdout_bytes: self.cfg.max_stdout_bytes,
+             max_stderr_bytes: self.cfg.max_stderr_bytes,
+-        };
++        }
++        .through_test_runner();
+         let res = if let Some(pol) = policy {
+             self.runner
+                 .run_command_with_early_stop(&spec, batch_cancel, pol)
+@@ -369,7 +370,7 @@
+         jobs,
+         jobs,
+         cpus,
+-        false,
++        config.one_test_per_process,
+     )?;
+     let workers = jobs.min(batches.len()).max(1);
+     finalize_batches_for_workers(&mut batches, jobs, workers, cpus, config.timeout_multiplier);
+--- a/crates/turtles-exec/src/const_fn_fallback.rs
++++ b/crates/turtles-exec/src/const_fn_fallback.rs
+@@ -32,6 +32,7 @@
+
+ use self::test_exec::run_stage2_tests_batched_fail_fast;
+ use crate::baseline::{BaselineCommandRunner, Clock, DiscoveredBaselineTest};
++use crate::baseline_excerpt::red_without_mutation;
+ use crate::cache::{CacheShardDescriptor, VerdictCacheSession};
+ use crate::execute::{
+     DEFAULT_HEARTBEAT_INTERVAL_SECS, ExecMetrics, MutantDescriptor, ProgressSink, ProgressSnapshot,
+@@ -72,6 +73,7 @@
+     pub max_stderr_bytes: usize,
+     pub timeout_multiplier: TimeoutMultiplier,
+     pub min_timeout_ms: u64,
++    pub one_test_per_process: bool,
+     pub progress_sink: Option<Arc<dyn ProgressSink>>,
+     pub progress_offset: u64,
+     pub viable_total: u64,
+@@ -101,6 +103,7 @@
+             .field("max_stderr_bytes", &self.max_stderr_bytes)
+             .field("timeout_multiplier", &self.timeout_multiplier)
+             .field("min_timeout_ms", &self.min_timeout_ms)
++            .field("one_test_per_process", &self.one_test_per_process)
+             .field("has_progress_sink", &self.progress_sink.is_some())
+             .field("progress_offset", &self.progress_offset)
+             .field("viable_total", &self.viable_total)
+@@ -135,6 +138,7 @@
+             max_stderr_bytes: MAX_BUILD_STDERR_BYTES,
+             timeout_multiplier: TimeoutMultiplier::default(),
+             min_timeout_ms: DEFAULT_MIN_TIMEOUT_MS,
++            one_test_per_process: false,
+             progress_sink: None,
+             progress_offset: 0,
+             viable_total: 0,
+@@ -633,6 +637,23 @@
+     resolved
+ }
+
++/// The programs of a build that worked for this mutant before, so a failure now is none of its own.
++fn built_again(
++    (classification, binaries, reason): (
++        Stage2BuildClassification,
++        Vec<CompiledTestBinary>,
++        Option<String>,
++    ),
++    what: &str,
++) -> Result<Vec<CompiledTestBinary>, ExecError> {
++    if classification == Stage2BuildClassification::Compiled {
++        return Ok(binaries);
++    }
++    Err(ExecError::UnviableBuild(UnviableBuildError {
++        detail: format!("the build {what}: {}", reason.unwrap_or_default()),
++    }))
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn build_stage2_outcome_record(
+     descriptor: &MutantDescriptor,
+@@ -1019,7 +1040,7 @@
+             uninstrumented_guard.per_mutant_restore_source(&task.patch.file, stage1_clean_source);
+
+         // Scoped single-file overlay + Cargo build + guaranteed RAII clean restoration.
+-        let (classification, rebuilt_binaries, build_reason) = {
++        let build_mutated = || {
+             let mut floor = last_mtime_floor.get();
+             let build_floor = last_build_started_at.get();
+             let mut guard = Stage2FileRestoreGuard::apply_overlay(
+@@ -1045,8 +1066,9 @@
+             last_mtime_floor.set(floor);
+             last_build_started_at.set(build_floor.max(build_started_at));
+             restore_res?;
+-            eval?
++            eval
+         };
++        let (classification, rebuilt_binaries, build_reason) = build_mutated()?;
+
+         let (verdict, killing_test, status_reason) = match classification {
+             Stage2BuildClassification::UnattributableInfra { detail } => {
+@@ -1101,26 +1123,57 @@
+                 (Verdict::Unviable, None, build_reason)
+             }
+             Stage2BuildClassification::Compiled => {
+-                let ordered_tests =
++                let mut ordered_tests =
+                     order_reaching_tests(descriptor.mutant_id, reach_graph, timings)?;
+-                let rebuilt_map = map_rebuilt_test_executables(
+-                    &workspace_root,
+-                    &rebuilt_binaries,
+-                    discovered_tests,
+-                );
+-                let decision = run_stage2_tests_batched_fail_fast(
+-                    descriptor,
+-                    &ordered_tests,
+-                    &rebuilt_map,
+-                    timings,
+-                    discovered_tests,
+-                    &workspace_root,
+-                    test_runner,
+-                    config,
+-                    cancel,
+-                    metrics,
+-                )?;
++                let judge = |tests: &[CanonicalTestKey], binaries: &[CompiledTestBinary]| {
++                    run_stage2_tests_batched_fail_fast(
++                        descriptor,
++                        tests,
++                        &map_rebuilt_test_executables(&workspace_root, binaries, discovered_tests),
++                        timings,
++                        discovered_tests,
++                        &workspace_root,
++                        test_runner,
++                        config,
++                        cancel,
++                        metrics,
++                    )
++                };
++                let mut decision = judge(&ordered_tests, &rebuilt_binaries)?;
+                 worker_tmp_confined |= decision.worker_tmp_confined;
++                // As in the shared build, a red test counts only where it is green without the mutation and red again with it; each run has a whole build in its place, since a test may start the package's own program.
++                while config.one_test_per_process
++                    && let Some(key) = decision.killing_test.clone()
++                {
++                    let test = std::slice::from_ref(&key);
++                    let clean = build_runner.run_build_no_run(&build_request, cancel)?;
++                    last_build_started_at.set(SystemTime::now());
++                    let clean = built_again(
++                        evaluate_stage2_build_output(&clean, &workspace_root)?,
++                        "without a mutation",
++                    )?;
++                    if judge(test, &clean)?.verdict != Verdict::Missed
++                        && let Some(test) = discovered_tests.get(&key)
++                    {
++                        return Err(red_without_mutation(test, "it is red"));
++                    }
++                    let mutated = built_again(build_mutated()?, "with the mutation again")?;
++                    let again = judge(test, &mutated)?;
++                    if again.verdict != Verdict::Missed {
++                        decision = again;
++                        break;
++                    }
++                    ordered_tests.retain(|left| *left != key);
++                    decision = if ordered_tests.is_empty() {
++                        test_exec::Stage2TestExecOutcome {
++                            verdict: Verdict::Missed,
++                            killing_test: None,
++                            ..decision
++                        }
++                    } else {
++                        judge(&ordered_tests, &mutated)?
++                    };
++                }
+                 if let Some(timeout_detail) = &decision.timeout_detail {
+                     emit_stage2_timeout_warning(descriptor, config, timeout_detail);
+                 }
+@@ -1267,6 +1320,7 @@
+         execute_const_fn_fallback_mutants,
+     };
+     use crate::baseline::{BaselineCommandRunner, Clock, DiscoveredBaselineTest};
++    use crate::baseline_excerpt::proof::{End, Run, holds_however_the_runs_end};
+     use crate::cache::{
+         CACHE_FORMAT_VERSION, CacheKeyEnvironment, CacheShardDescriptor, VerdictCacheSession,
+         VerdictCacheStore, WorkspaceSourceSnapshot, empty_mirrored_sibling_assets_blake3,
+@@ -2131,6 +2185,95 @@
+         assert!(matches!(cancel_err, ExecError::Cancelled));
+     }
+
++    /// Judges a mutant of a constant's function by `names`, whose runs end as `ends` says, and gives back the runs. The builds after the first `builds` fail.
++    fn stage2_judged_by(names: &[&str], ends: Vec<End>, builds: usize) -> (Result<OutcomeRecord, ExecError>, Vec<Run>) {
++        let (_temp, scratch) = build_mini_scratch();
++        let ws_root = scratch.workspace_root();
++        let clean = fs::read_to_string(ws_root.join("src/lib.rs")).unwrap();
++        let mutated = "pub const fn calc(x: i32) -> i32 { x - 1 }\npub const K: i32 = calc(1);\n";
++        let exe = ws_root.join("target/debug/deps/demo-test");
++        fs::create_dir_all(exe.parent().unwrap()).unwrap();
++        let run: Arc<Mutex<Vec<Run>>> = Arc::default();
++        let unmutated = clean.clone();
++        let (seen, manifest, program, root) = (Arc::clone(&run), ws_root.join("Cargo.toml"), exe.clone(), ws_root.clone());
++        let mut built = 0;
++        let mut builder = MockBuildRunner::new();
++        builder.expect_run_build_no_run().returning(move |_, _| {
++            fs::write(&program, fs::read_to_string(root.join("src/lib.rs")).unwrap()).unwrap();
++            built += 1;
++            Ok(CargoBuildOutput {
++                exit_code: Some(if built <= builds { 0 } else { 101 }),
++                stdout: artifact_line(&manifest, &program).into_bytes(),
++                stderr: Vec::new(),
++                timed_out: false,
++                cancelled: false,
++                output_limit_exceeded: None,
++            })
++        });
++        let mut left = ends.into_iter();
++        let mut tests = MockTestRunner::new();
++        tests.expect_run_command().returning(move |spec, _| {
++            let end = left.next().unwrap();
++            let test = spec.args.last().unwrap().to_str().unwrap().to_owned();
++            let with_it = fs::read_to_string(&spec.program).unwrap() != unmutated;
++            seen.lock().unwrap().push((test, with_it, end));
++            Ok(cmd_out(Some(if end == End::Green { 0 } else { 101 }), end == End::Late, None))
++        });
++        let result = execute_const_fn_fallback_mutants(
++            &[make_task(1, mutated, 'a')],
++            &BTreeMap::from([(rel("src/lib.rs"), clean.clone())]),
++            &scratch,
++            &ReachGraph::from_active_and_hits(&[mid(1)], names.iter().map(|name| (tkey(name), BTreeSet::from([mid(1)]))).collect()),
++            &names
++                .iter()
++                .map(|name| {
++                    let timing = TestBaselineTiming {
++                        test_key: tkey(name),
++                        baseline_duration_ms: 5,
++                        timeout_limit_ms: 5_000,
++                    };
++                    (tkey(name), timing)
++                })
++                .collect(),
++            &names
++                .iter()
++                .map(|name| {
++                    let test = DiscoveredBaselineTest {
++                        key: tkey(name),
++                        package_name: "demo".to_owned(),
++                        executable: exe.clone(),
++                        member_dir: ws_root.clone(),
++                        test_name: (*name).to_owned(),
++                    };
++                    (tkey(name), test)
++                })
++                .collect(),
++            &builder,
++            &tests,
++            &FakeClock::new(1),
++            &ConstFnFallbackConfig {
++                one_test_per_process: true,
++                ..ConstFnFallbackConfig::default()
++            },
++            &CancellationToken::new(),
++            None,
++            None,
++            None,
++        );
++        let runs = run.lock().unwrap().clone();
++        (result.map(|mut said| said.outcomes.remove(0)), runs)
++    }
++
++    #[test]
++    fn a_test_of_a_mutant_built_alone_counts_only_where_it_is_green_without_the_mutation_and_red_again_with_it() {
++        let two = ["tests::t1", "tests::t2"];
++        holds_however_the_runs_end(&two, |ends| stage2_judged_by(&two, ends, usize::MAX));
++        for (builds, said) in [(1, "the build without a mutation"), (2, "the build with the mutation again")] {
++            let err = stage2_judged_by(&["tests::t1"], vec![End::Red, End::Green], builds).0.unwrap_err();
++            assert!(err.to_string().contains(said), "{err}");
++        }
++    }
++
+     #[test]
+     fn stage2_fallback_forwards_test_targets_to_cargo_build_request() {
+         let (_temp, scratch) = build_mini_scratch();
+--- a/crates/turtles-exec/src/execute/backend.rs
++++ b/crates/turtles-exec/src/execute/backend.rs
+@@ -25,6 +25,7 @@
+     ExecMetrics, MutantDescriptor, MutantRunConfig, execution_mode_label, order_reaching_tests,
+ };
+ use crate::baseline::{BaselineCommandRunner, Clock, DiscoveredBaselineTest, build_child_test_env};
++use crate::baseline_excerpt::{extract_baseline_stderr_summary, red_without_mutation};
+ use crate::ipc::{
+     ChildIpcEnv, extract_runtime_ipc_diagnostic, has_runtime_ipc_stderr, is_runtime_ipc_failure,
+ };
+@@ -184,7 +185,7 @@
+             self.config.jobs.max(1),
+             self.effective_workers,
+             self.available_cpus,
+-            index_helper_zero_fn_value,
++            self.config.one_test_per_process || index_helper_zero_fn_value,
+         )?;
+ 
+         for batch in &batches {
+@@ -316,6 +317,62 @@
+         Ok(())
+     }
+
++    fn run_once(
++        &self,
++        spec: &IsolatedCommandSpec,
++        worker_tmp: Option<&WorkerTempSlot>,
++        cancel: &CancellationToken,
++    ) -> Result<IsolatedCommandOutput, ExecError> {
++        self.verify_worker_tmp_slot(worker_tmp)?;
++        let res = self.runner.run_command(spec, cancel);
++        if let Some(slot) = worker_tmp {
++            slot.clean_contents();
++        }
++        res
++    }
++
++    /// The end of a mutant's test. A red one counts only where the same test is green without the mutation and red again with
++    /// it: a full disk or a test that is red now and then would else pass as a catch. Where it is red without the mutation too,
++    /// the mutant is judged anew, since a real catch can also meet a test that is red now and then.
++    fn run_confirmed(
++        &self,
++        item: &PlannedBatchTest<'_>,
++        ipc_env: &ChildIpcEnv,
++        worker_tmp: Option<&WorkerTempSlot>,
++        cancel: &CancellationToken,
++    ) -> Result<IsolatedCommandOutput, ExecError> {
++        let batch = PlannedTestBatch::single(*item);
++        let mutated = self.build_batch_spec(&batch, ipc_env);
++        let mut without = ChildIpcEnv::baseline(None);
++        if let Some(slot) = worker_tmp {
++            without = without.with_worker_temp_dir(slot.path());
++        }
++        let without = self.build_batch_spec(&batch, &without);
++        let mut both_red = 0;
++        loop {
++            let out = self.run_once(&mutated, worker_tmp, cancel)?;
++            if !self.config.one_test_per_process || !out.failed_by_itself() {
++                return Ok(out);
++            }
++            let unmutated = self.run_once(&without, worker_tmp, cancel)?;
++            if unmutated.cancelled {
++                return Ok(unmutated);
++            }
++            if unmutated.is_green() {
++                return self.run_once(&mutated, worker_tmp, cancel);
++            }
++            both_red += 1;
++            if both_red == 3 {
++                let words = extract_baseline_stderr_summary(
++                    &item.discovered.test_name,
++                    &unmutated,
++                    &[self.scratch_workspace_root],
++                );
++                return Err(red_without_mutation(item.discovered, &words));
++            }
++        }
++    }
++
+     #[allow(clippy::too_many_arguments)]
+     fn run_single_test_item(
+         &self,
+@@ -331,9 +388,6 @@
+         batch_cancel: &CancellationToken,
+         tests_run: &mut u64,
+     ) -> Result<BatchOutcome, ExecError> {
+-        let single_batch = PlannedTestBatch::single(*item);
+-        let spec = self.build_batch_spec(&single_batch, ipc_env);
+-
+         let exec_span = info_span!(
+             "ipc.mutant_exec",
+             "otel.kind" = "client",
+@@ -355,14 +409,8 @@
+         );
+         let _entered = exec_span.enter();
+
+-        self.verify_worker_tmp_slot(worker_tmp)?;
+-
+         let test_started_ms = self.clock.now_ms();
+-        let run_res = self.runner.run_command(&spec, batch_cancel);
+-        if let Some(slot) = worker_tmp {
+-            slot.clean_contents();
+-        }
+-        let out = match run_res {
++        let out = match self.run_confirmed(item, ipc_env, worker_tmp, batch_cancel) {
+             Ok(out) => out,
+             Err(ExecError::Cancelled)
+                 if batch_cancel.is_cancelled() && !pool_cancel.is_cancelled() =>
+@@ -709,6 +757,7 @@
+             max_stdout_bytes: self.config.max_stdout_bytes,
+             max_stderr_bytes: self.config.max_stderr_bytes,
+         }
++        .through_test_runner()
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+--- a/crates/turtles-exec/src/execute/mod.rs
++++ b/crates/turtles-exec/src/execute/mod.rs
+@@ -130,6 +130,8 @@
+     pub equivalent_mutants: u64,
+     pub weak_mutation: WeakMutationPlan,
+     pub worker_tmp_root: Option<PathBuf>,
++    /// No test runs in the process of another, so none turns another red and makes a mutant look caught.
++    pub one_test_per_process: bool,
+ }
+ 
+ impl fmt::Debug for MutantRunConfig {
+@@ -148,6 +150,7 @@
+             .field("equivalent_mutants", &self.equivalent_mutants)
+             .field("weak_mutation", &self.weak_mutation)
+             .field("has_worker_tmp_root", &self.worker_tmp_root.is_some())
++            .field("one_test_per_process", &self.one_test_per_process)
+             .finish()
+     }
+ }
+@@ -157,6 +160,7 @@
+         Self {
+             jobs: default_jobs(),
+             timeout_multiplier: TimeoutMultiplier::default(),
++            one_test_per_process: false,
+             heartbeat_interval: Duration::from_secs(DEFAULT_HEARTBEAT_INTERVAL_SECS),
+             progress_interval: Duration::from_secs(DEFAULT_PROGRESS_INTERVAL_SECS),
+             progress_sink: None,
+@@ -182,6 +186,7 @@
+         Self {
+             jobs,
+             timeout_multiplier: cfg.timeout_multiplier,
++            one_test_per_process: true,
+             heartbeat_interval: Duration::from_secs(DEFAULT_HEARTBEAT_INTERVAL_SECS),
+             progress_interval: Duration::from_secs(DEFAULT_PROGRESS_INTERVAL_SECS),
+             progress_sink: None,
+@@ -698,6 +703,7 @@
+         MAX_BUILD_STDOUT_BYTES, ReachGraph, ResolvedRunConfig, TimeoutMultiplier, Verdict,
+     };
+
++    use crate::baseline_excerpt::proof::{End, Run, holds_however_the_runs_end};
+     use super::test_support::{
+         FakeClock, MockMutantCommandRunner, cmd_out, descriptor, discovered, key, mid, run_cfg,
+         timing,
+@@ -880,6 +886,55 @@
+         assert_eq!(res.outcomes[1].killing_test, None);
+     }
+
++    /// Judges mutant 1 by its only test with one test per process, whose runs end as `ends` says, and gives back the runs.
++    fn judged_by(ends: Vec<End>) -> (Result<turtles_model::OutcomeRecord, ExecError>, Vec<Run>) {
++        let (_, graph, timings, targets) = super::test_support::single_test_fixture(&[1], &[1], 5, 5_000);
++        let runs: std::sync::Arc<std::sync::Mutex<Vec<Run>>> = std::sync::Arc::default();
++        let seen = std::sync::Arc::clone(&runs);
++        let mut runner = MockMutantCommandRunner::new();
++        let mut left = ends.into_iter();
++        runner.expect_run_command().returning(move |spec, _| {
++            let end = left.next().unwrap();
++            let with_it = super::test_support::mutant_id_from_spec(spec) == "1";
++            seen.lock().unwrap().push(("tests::t1".to_owned(), with_it, end));
++            Ok(crate::process::IsolatedCommandOutput {
++                timed_out: end == End::Late,
++                ..cmd_out(Some(if end == End::Green { 0 } else { 101 }), b"mktemp: No space left on device\n")
++            })
++        });
++        let cfg = MutantRunConfig {
++            one_test_per_process: true,
++            ..run_cfg(1, "run-confirm")
++        };
++        let result = execute_mutants(
++            &[descriptor(1, 10)],
++            &graph,
++            &timings,
++            &targets,
++            Path::new("/scratch/workspace"),
++            &runner,
++            &FakeClock::new([0]),
++            &cfg,
++            &CancellationToken::new(),
++            None,
++        );
++        let runs = runs.lock().unwrap().clone();
++        (result.map(|mut said| said.outcomes.remove(0)), runs)
++    }
++
++    #[test]
++    fn a_red_test_counts_only_where_it_is_green_without_the_mutation_and_red_again_with_it() {
++        holds_however_the_runs_end(&["tests::t1"], judged_by);
++    }
++
++    #[test]
++    fn a_test_that_stays_red_without_the_mutation_ends_the_run_with_its_words() {
++        let (result, runs) = judged_by(vec![End::Red; 6]);
++        assert_eq!(runs.len(), 6);
++        let err = result.unwrap_err();
++        assert!(err.to_string().contains("No space left on device"), "{err}");
++    }
++
+     #[test]
+     fn progress_sink_emits_deterministic_periodic_updates_via_fake_clock() {
+         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+--- a/crates/turtles-exec/src/execute/pool.rs
++++ b/crates/turtles-exec/src/execute/pool.rs
+@@ -428,7 +428,7 @@
+                 jobs,
+                 1,
+                 available_cpus,
+-                index_helper_zero_fn_value,
++                config.one_test_per_process || index_helper_zero_fn_value,
+             )?;
+             planned_mutants.push(PreparedRunnableMutant {
+                 descriptor,
+--- a/crates/turtles-exec/src/process.rs
++++ b/crates/turtles-exec/src/process.rs
+@@ -48,6 +48,37 @@
+     pub max_stderr_bytes: usize,
+ }
+ 
++/// Cargo's runner for the platform the tests are built for, as `CARGO_TARGET_<TRIPLE>_RUNNER` names it: a program and its arguments.
++fn test_runner() -> &'static [OsString] {
++    static RUNNER: std::sync::OnceLock<Vec<OsString>> = std::sync::OnceLock::new();
++    RUNNER.get_or_init(|| runner_among(std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))))
++}
++
++fn runner_among(mut vars: impl Iterator<Item = (String, String)>) -> Vec<OsString> {
++    let arch = format!("CARGO_TARGET_{}_", std::env::consts::ARCH.to_ascii_uppercase());
++    let os = format!("_{}_", std::env::consts::OS.to_ascii_uppercase());
++    vars.find(|(key, _)| key.starts_with(&arch) && key.contains(&os) && key.ends_with("_RUNNER"))
++        .map(|(_, runner)| runner.split_whitespace().map(OsString::from).collect())
++        .unwrap_or_default()
++}
++
++impl IsolatedCommandSpec {
++    /// The same test program, started by Cargo's runner where one is set. The runner has to replace itself by the program,
++    /// since the reach map is written only by a direct child.
++    pub fn through_test_runner(mut self) -> Self {
++        self.start_with(test_runner());
++        self
++    }
++
++    fn start_with(&mut self, runner: &[OsString]) {
++        if let [program, first @ ..] = runner {
++            let test = std::mem::replace(&mut self.program, program.clone());
++            let own = std::mem::take(&mut self.args);
++            self.args = first.iter().cloned().chain([test]).chain(own).collect();
++        }
++    }
++}
++
+ /// Captured result of an isolated child process execution.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct IsolatedCommandOutput {
+@@ -61,6 +92,21 @@
+     pub duration_ms: u64,
+ }
+
++impl IsolatedCommandOutput {
++    pub(crate) fn is_green(&self) -> bool {
++        self.exit_code == Some(0) && !self.timed_out && self.output_limit_exceeded.is_none()
++    }
++
++    /// Red neither by a limit nor by the injected runtime, which have ends of their own.
++    pub(crate) fn failed_by_itself(&self) -> bool {
++        self.exit_code != Some(0)
++            && !self.cancelled
++            && !self.timed_out
++            && self.output_limit_exceeded.is_none()
++            && !crate::ipc::is_runtime_ipc_failure(self.exit_code, &self.stderr)
++    }
++}
++
+ /// Result of an isolated child process execution monitored with a streaming
+ /// [`LibtestEarlyStopPolicy`].
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -1308,3 +1354,34 @@
+         });
+     }
+ }
++
++#[cfg(test)]
++mod runner_tests {
++    use super::*;
++
++    #[test]
++    fn cargos_runner_stands_in_front_of_the_test_and_only_the_hosts() {
++        let host = format!("CARGO_TARGET_{}_UNKNOWN_{}_GNU_RUNNER", std::env::consts::ARCH, std::env::consts::OS).to_ascii_uppercase();
++        let vars = [("CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER", "other"), (host.as_str(), "bash  limit.sh")];
++        let runner = runner_among(vars.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())));
++        assert_eq!(runner, ["bash", "limit.sh"]);
++        assert!(runner_among([("CARGO_TARGET_DIR".to_owned(), "x".to_owned())].into_iter()).is_empty());
++
++        let mut spec = IsolatedCommandSpec {
++            program: "/t/test-program".into(),
++            args: vec!["--exact".into()],
++            current_dir: PathBuf::new(),
++            env_set: Vec::new(),
++            env_remove: Vec::new(),
++            timeout: Duration::from_secs(1),
++            max_stdout_bytes: 1,
++            max_stderr_bytes: 1,
++        };
++        spec.start_with(&[]);
++        assert_eq!(spec.program, OsString::from("/t/test-program"));
++        assert_eq!(spec.args, ["--exact"]);
++        spec.start_with(&runner);
++        assert_eq!(spec.program, OsString::from("bash"));
++        assert_eq!(spec.args, ["limit.sh", "/t/test-program", "--exact"]);
++    }
++}
+--- a/crates/turtles-exec/src/prune/attribution.rs
++++ b/crates/turtles-exec/src/prune/attribution.rs
+@@ -50,7 +50,14 @@
+     any_callee_bound_note: bool,
+ }
+ 
++/// Errors the compiler finds where they arise: types, traits, methods and operators. Any other kind, above all those of the borrow
++/// checker, is reported where a value is used and can come from a mutant elsewhere in the function.
++const FOUND_WHERE_THEY_ARISE: &[&str] = &[
++    "E0277", "E0308", "E0369", "E0368", "E0599", "E0600", "E0604", "E0605", "E0606", "E0607", "E0614", "E0618",
++];
++
+ struct AttributionRoundState {
++    unsure_ids: BTreeSet<MutantId>,
+     round_hits: Vec<AttributedHit>,
+     restored_const_fns: BTreeSet<StrippedConstFnKey>,
+     stage2_routed_mutant_ids: BTreeSet<MutantId>,
+@@ -63,6 +70,7 @@
+ impl AttributionRoundState {
+     fn new() -> Self {
+         Self {
++            unsure_ids: BTreeSet::new(),
+             round_hits: Vec::new(),
+             restored_const_fns: BTreeSet::new(),
+             stage2_routed_mutant_ids: BTreeSet::new(),
+@@ -109,6 +117,10 @@
+                 is_cascade_tolerable_code(diag),
+             );
+         } else {
++            if !code.is_some_and(|code| FOUND_WHERE_THEY_ARISE.contains(&code)) {
++                self.unsure_ids
++                    .extend(diag_hits.iter().flat_map(|hit| hit.ids.iter().copied()));
++            }
+             self.round_hits.extend(diag_hits);
+         }
+     }
+@@ -177,6 +189,14 @@
+     }
+ 
+     let mut attributed_ids = defer_nested_and_cascade_hits(&state.round_hits);
++    let named: BTreeSet<MutantId> = state
++        .round_hits
++        .iter()
++        .filter(|hit| hit.ids.len() == 1)
++        .flat_map(|hit| hit.ids.iter().copied())
++        .collect();
++    let mut group_ids: BTreeSet<MutantId> = attributed_ids.difference(&named).copied().collect();
++    group_ids.extend(attributed_ids.intersection(&state.unsure_ids).copied());
+     attributed_ids.retain(|id| !state.stage2_routed_mutant_ids.contains(id));
+ 
+     let unattributable_cascade_only = state.unattributable_error
+@@ -198,6 +218,7 @@
+ 
+     AttributionOutcome {
+         attributed_ids,
++        group_ids,
+         restored_const_fns: state.restored_const_fns,
+         stage2_routed_mutant_ids: state.stage2_routed_mutant_ids,
+         unattributable_error: state.unattributable_error,
+@@ -737,6 +758,15 @@
+                 .copied()
+                 .filter(|id| !already_disabled.contains(id))
+                 .collect();
++            let deletions: Vec<MutantId> = remaining
++                .iter()
++                .copied()
++                .filter(|id| scope.stmt_delete_ids.contains(id))
++                .collect();
++            if !deletions.is_empty() {
++                ids.extend(deletions);
++                break;
++            }
+             if !remaining.is_empty() {
+                 ids.extend(remaining);
+                 break;
+--- a/crates/turtles-exec/src/prune/diagnostics.rs
++++ b/crates/turtles-exec/src/prune/diagnostics.rs
+@@ -66,6 +66,7 @@
+             | "E0614"
+             | "E0716"
+             | "E0507"
++            | "E0381"
+             | "E0382"
+             | "E0596"
+             | "E0597"
+--- a/crates/turtles-exec/src/prune/loop_driver.rs
++++ b/crates/turtles-exec/src/prune/loop_driver.rs
+@@ -1,6 +1,6 @@
+ //! Bounded iterative single-build pruning loop driver, OTel spans, and resplice orchestration.
+ 
+-use std::collections::BTreeSet;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::path::{Path, PathBuf};
+ use std::time::Instant;
+ 
+@@ -22,6 +22,95 @@
+ use crate::scratch::ScratchWorkspace;
+ use crate::{CancellationToken, ExecError};
+ 
++/// How far the search for mutants that were dropped on suspicion alone has come.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum DoubtPhase {
++    /// Errors are being taken out; what a whole group was dropped for is remembered.
++    Prune,
++    /// Everything suspected is back in at once.
++    Together,
++    /// One suspect per function is back in, so an error in a function has one possible cause.
++    OnePerFunction,
++}
++
++struct Doubt {
++    function_of: BTreeMap<MutantId, usize>,
++    suspects: BTreeSet<MutantId>,
++    compiled: BTreeSet<MutantId>,
++    trying: BTreeSet<MutantId>,
++    phase: DoubtPhase,
++}
++
++impl Doubt {
++    fn new(map: &WorkspaceAttributionMap) -> Self {
++        let mut scopes: Vec<_> = map.all_mutated_fn_scopes().collect();
++        scopes.sort_by_key(|scope| scope.byte_len());
++        let mut function_of = BTreeMap::new();
++        for (number, scope) in scopes.iter().enumerate() {
++            for &id in &scope.active_mutant_ids {
++                function_of.entry(id).or_insert(number);
++            }
++        }
++        Self {
++            function_of,
++            suspects: BTreeSet::new(),
++            compiled: BTreeSet::new(),
++            trying: BTreeSet::new(),
++            phase: DoubtPhase::Prune,
++        }
++    }
++
++    fn same_function(&self, a: MutantId, b: MutantId) -> bool {
++        a == b
++            || matches!((self.function_of.get(&a), self.function_of.get(&b)), (Some(x), Some(y)) if x == y)
++    }
++
++    /// The tried mutants an error can only have come from, since everything beside them compiled before.
++    fn culprits(&self, blamed: &BTreeSet<MutantId>) -> BTreeSet<MutantId> {
++        self.trying
++            .iter()
++            .copied()
++            .filter(|&tried| blamed.iter().any(|&id| self.same_function(tried, id)))
++            .collect()
++    }
++
++    /// Notes which of the newly dropped mutants no error named by itself.
++    fn note(&mut self, dropped: &BTreeSet<MutantId>, in_a_group: &BTreeSet<MutantId>) {
++        for id in dropped {
++            if in_a_group.contains(id) || self.compiled.contains(id) {
++                self.suspects.insert(*id);
++            }
++        }
++    }
++
++    /// What to put back in after a build without errors.
++    fn next_try(&mut self, active: &[MutantId]) -> BTreeSet<MutantId> {
++        self.compiled.extend(active.iter().copied());
++        for id in active {
++            self.suspects.remove(id);
++        }
++        self.trying.clear();
++        if self.suspects.is_empty() {
++            return BTreeSet::new();
++        }
++        self.phase = match self.phase {
++            DoubtPhase::Prune => DoubtPhase::Together,
++            _ => DoubtPhase::OnePerFunction,
++        };
++        let mut functions = BTreeSet::new();
++        for &id in &self.suspects {
++            let first = self.function_of.get(&id).is_none_or(|f| functions.insert(*f));
++            if self.phase == DoubtPhase::Together || first {
++                self.trying.insert(id);
++            }
++        }
++        for id in &self.trying {
++            self.suspects.remove(id);
++        }
++        self.trying.clone()
++    }
++}
++
+ struct PruneLoopState {
+     workspace_root: PathBuf,
+     const_fns_stripped: u64,
+@@ -417,6 +506,7 @@
+ 
+     let request = build_cargo_request(scratch, config);
+     let mut state = PruneLoopState::new(scratch.workspace_root(), const_fns_stripped);
++    let mut doubt = Doubt::new(&attribution_map);
+ 
+     for iteration in 0..=config.max_prune_iterations {
+         if cancel.is_cancelled() {
+@@ -433,6 +523,37 @@
+         })?;
+ 
+         if build_out.exit_code == Some(0) {
++            let suspected = doubt.suspects.len();
++            let again = doubt.next_try(&active_mutant_ids);
++            if !again.is_empty() {
++                if iteration >= config.max_prune_iterations {
++                    return Err(abort_iteration_cap(
++                        &again,
++                        iteration,
++                        config.max_prune_iterations,
++                        &state,
++                        &loop_span,
++                    ));
++                }
++                if let Some(resplice) = resplicer.resplice_readmitted(&again)? {
++                    info!(
++                        prune_iteration = iteration + 1,
++                        suspected_count = suspected as u64,
++                        readmitted_count = again.len() as u64,
++                        pruned_count = state.pruned_mutant_ids.len() as u64,
++                        "put mutants dropped on suspicion back in"
++                    );
++                    state.pruned_mutant_ids.retain(|id| !again.contains(id));
++                    let disabled = state.stage1_disabled_ids();
++                    attribution_map = resplice.attribution_map;
++                    active_mutant_ids = resplice
++                        .active_mutant_ids
++                        .into_iter()
++                        .filter(|id| !disabled.contains(id))
++                        .collect();
++                    continue;
++                }
++            }
+             state.record_span(&loop_span, iteration, false);
+             log_converged(&state, iteration, config.max_prune_iterations);
+             return Ok(PruneBuildOutcome {
+@@ -454,7 +575,18 @@
+             &parsed.error_diagnostic_targets,
+             &attribution_map,
+         );
+-        if should_abort_unattributable(&attr) {
++        if doubt.phase == DoubtPhase::OnePerFunction {
++            let mut blamed = attr.attributed_ids.clone();
++            blamed.extend(collect_unattributable_fn_isolation_ids(
++                &state.workspace_root,
++                &parsed.error_diagnostics,
++                &attribution_map,
++                &state.stage1_disabled_ids(),
++            ));
++            attr.attributed_ids = doubt.culprits(&blamed);
++            attr.group_ids.clear();
++            doubt.trying.retain(|id| !attr.attributed_ids.contains(id));
++        } else if should_abort_unattributable(&attr) {
+             let isolated_ids = if attr.non_summary_error_count > 0 {
+                 collect_unattributable_fn_isolation_ids(
+                     &state.workspace_root,
+@@ -477,6 +609,7 @@
+                     "unattributable compile error aborted single-build pruning",
+                 ));
+             }
++            attr.group_ids.extend(isolated_ids.iter().copied());
+             attr.attributed_ids.extend(isolated_ids);
+         }
+ 
+@@ -505,6 +638,9 @@
+             ));
+         }
+ 
++        if doubt.phase != DoubtPhase::OnePerFunction {
++            doubt.note(&deltas.newly_pruned, &attr.group_ids);
++        }
+         state.apply_round_deltas(&deltas);
+         emit_round_progress_logs(
+             &state,
+@@ -529,3 +665,62 @@
+ 
+     unreachable!("prune loop exits via convergence or cap overflow")
+ }
++
++#[cfg(test)]
++mod doubt_tests {
++    use turtles_model::{MutatedFnScope, WorkspaceRelPath};
++
++    use super::*;
++
++    fn ids(numbers: &[u32]) -> BTreeSet<MutantId> {
++        numbers.iter().map(|&n| MutantId::try_from(n).unwrap()).collect()
++    }
++
++    /// Two functions, with the mutants 1 to 3 and 4 to 5.
++    fn doubt() -> Doubt {
++        let scope = |start, mutants: &[u32]| MutatedFnScope {
++            sig_start_byte: start,
++            body_start_byte: start + 10,
++            body_end_byte: start + 90,
++            active_mutant_ids: ids(mutants).into_iter().collect(),
++            stmt_delete_ids: Vec::new(),
++        };
++        let mut map = WorkspaceAttributionMap::new();
++        map.insert_mutated_fn_scopes(WorkspaceRelPath::try_from("src/lib.rs").unwrap(), vec![scope(0, &[1, 2, 3]), scope(100, &[4, 5])]);
++        Doubt::new(&map)
++    }
++
++    fn next(doubt: &mut Doubt, active: &[u32]) -> BTreeSet<MutantId> {
++        doubt.next_try(&ids(active).into_iter().collect::<Vec<_>>())
++    }
++
++    #[test]
++    fn a_mutant_an_error_names_by_itself_stays_out() {
++        let mut doubt = doubt();
++        doubt.note(&ids(&[1]), &ids(&[]));
++        assert!(next(&mut doubt, &[2, 3, 4, 5]).is_empty());
++    }
++
++    #[test]
++    fn a_dropped_group_comes_back_together_and_then_one_for_each_function() {
++        let mut doubt = doubt();
++        doubt.note(&ids(&[1, 2, 3, 4, 5]), &ids(&[1, 2, 3, 4, 5]));
++        assert_eq!(next(&mut doubt, &[]), ids(&[1, 2, 3, 4, 5]));
++        doubt.note(&ids(&[1, 2, 3, 4, 5]), &ids(&[1, 2, 3, 4, 5]));
++        assert_eq!(next(&mut doubt, &[]), ids(&[1, 4]));
++        // An error in the first function can only come from the one tried there.
++        assert_eq!(doubt.culprits(&ids(&[2])), ids(&[1]));
++        assert_eq!(next(&mut doubt, &[4]), ids(&[2, 5]));
++        assert_eq!(next(&mut doubt, &[2, 4, 5]), ids(&[3]));
++        assert!(next(&mut doubt, &[2, 3, 4, 5]).is_empty());
++    }
++
++    #[test]
++    fn a_mutant_that_compiled_once_is_no_culprit_of_a_later_error() {
++        let mut doubt = doubt();
++        doubt.note(&ids(&[1]), &ids(&[1]));
++        assert_eq!(next(&mut doubt, &[2, 3, 4, 5]), ids(&[1]));
++        doubt.note(&ids(&[2]), &ids(&[]));
++        assert_eq!(next(&mut doubt, &[1, 3, 4, 5]), ids(&[2]));
++    }
++}
+--- a/crates/turtles-exec/src/prune/mod.rs
++++ b/crates/turtles-exec/src/prune/mod.rs
+@@ -116,6 +116,8 @@
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct AttributionOutcome {
+     pub attributed_ids: BTreeSet<MutantId>,
++    /// The attributed mutants no error names by itself: at least one of each group is at fault, not all.
++    pub group_ids: BTreeSet<MutantId>,
+     pub restored_const_fns: BTreeSet<StrippedConstFnKey>,
+     pub stage2_routed_mutant_ids: BTreeSet<MutantId>,
+     pub unattributable_error: bool,
+--- a/crates/turtles-exec/src/prune/tests/cargo_and_loop.rs
++++ b/crates/turtles-exec/src/prune/tests/cargo_and_loop.rs
+@@ -713,6 +713,7 @@
+                 body_start_byte: 30,
+                 body_end_byte: 250,
+                 active_mutant_ids: vec![mid(1), mid(2)],
++                stmt_delete_ids: Vec::new(),
+             });
+         }
+         if include_inner {
+@@ -721,6 +722,7 @@
+                 body_start_byte: 110,
+                 body_end_byte: 190,
+                 active_mutant_ids: vec![mid(3)],
++                stmt_delete_ids: Vec::new(),
+             });
+         }
+         if include_sibling {
+@@ -729,6 +731,7 @@
+                 body_start_byte: 395,
+                 body_end_byte: 490,
+                 active_mutant_ids: vec![mid(4)],
++                stmt_delete_ids: Vec::new(),
+             });
+         }
+         map.insert_mutated_fn_scopes(file.clone(), scopes);
+@@ -1057,3 +1060,135 @@
+     assert_eq!(esc_detail, "worker_pkg (<external-path>): external failure");
+     assert!(!esc_detail.contains("outside/secret.rs"));
+ }
++
++#[cfg(test)]
++mod errors_that_name_no_mutant {
++    use std::collections::BTreeSet;
++    use std::sync::{Arc, Mutex};
++
++    use turtles_model::{
++        AttributionSpan, MutantId, MutantSpanKind, MutatedFnScope, PruneResplicer, TurtlesError, WorkspaceAttributionMap,
++    };
++
++    use super::*;
++
++    /// One function, its mutants inside one expression, and the kind and place of the error the compiler reports.
++    struct Function {
++        said: (&'static str, u32),
++        mutants: Vec<MutantId>,
++        deletions: Vec<MutantId>,
++        broken: BTreeSet<MutantId>,
++        disabled: Mutex<BTreeSet<MutantId>>,
++    }
++
++    impl Function {
++        fn active(&self) -> Vec<MutantId> {
++            let disabled = self.disabled.lock().unwrap();
++            self.mutants.iter().copied().filter(|id| !disabled.contains(id)).collect()
++        }
++
++        fn map(&self) -> WorkspaceAttributionMap {
++            let active = self.active();
++            let spans = active.iter().map(|id| {
++                let at = 1000 + 100 * id.get() as usize;
++                AttributionSpan { start_byte: at, end_byte: at + 50, kind: MutantSpanKind::NodeWrapper(vec![*id]) }
++            });
++            let around = AttributionSpan { start_byte: 1000, end_byte: 2000, kind: MutantSpanKind::NodeWrapper(active.clone()) };
++            let mut map = WorkspaceAttributionMap::new();
++            map.insert(rel("src/lib.rs"), spans.chain([around]).collect());
++            map.insert_mutated_fn_scopes(rel("src/lib.rs"), vec![MutatedFnScope {
++                sig_start_byte: 0,
++                body_start_byte: 30,
++                body_end_byte: 5000,
++                stmt_delete_ids: active.iter().copied().filter(|id| self.deletions.contains(id)).collect(),
++                active_mutant_ids: active,
++            }]);
++            map
++        }
++
++        fn respliced(&self) -> RespliceResult {
++            RespliceResult { updated_files: vec![rel("src/lib.rs")], active_mutant_ids: self.active(), attribution_map: self.map() }
++        }
++    }
++
++    struct Compiler(Arc<Function>);
++
++    impl crate::prune::CargoBuildRunner for Compiler {
++        fn run_build_no_run(&self, _: &CargoBuildRequest, _: &CancellationToken) -> Result<CargoBuildOutput, ExecError> {
++            let red = self.0.active().iter().any(|id| self.0.broken.contains(id));
++            let (code, at) = self.0.said;
++            let said = json!({
++                "reason": "compiler-message", "package_id": "demo 0.1.0", "manifest_path": "Cargo.toml",
++                "target": { "kind": ["lib"], "crate_types": ["lib"], "name": "demo", "src_path": "src/lib.rs", "edition": "2024", "doc": true, "doctest": true, "test": true },
++                "message": { "message": "an error", "code": { "code": code, "explanation": null }, "level": "error",
++                    "spans": [span_json("src/lib.rs", at, at + 20, true, None)], "children": [], "rendered": null }
++            });
++            Ok(CargoBuildOutput {
++                exit_code: Some(if red { 101 } else { 0 }),
++                stdout: if red { said.to_string() } else { test_artifact_line("/scratch/target/debug/deps/demo-ok") }.into_bytes(),
++                stderr: Vec::new(),
++                timed_out: false,
++                cancelled: false,
++                output_limit_exceeded: None,
++            })
++        }
++    }
++
++    struct Splicer(Arc<Function>);
++
++    impl PruneResplicer for Splicer {
++        fn resplice_disabled(&mut self, ids: &BTreeSet<MutantId>) -> Result<RespliceResult, TurtlesError> {
++            self.0.disabled.lock().unwrap().extend(ids.iter().copied());
++            Ok(self.0.respliced())
++        }
++
++        fn resplice_readmitted(&mut self, ids: &BTreeSet<MutantId>) -> Result<Option<RespliceResult>, TurtlesError> {
++            self.0.disabled.lock().unwrap().retain(|id| !ids.contains(id));
++            Ok(Some(self.0.respliced()))
++        }
++    }
++
++    fn dropped(mutants: &[u32], deletions: &[u32], broken: u32) -> Vec<u32> {
++        dropped_by(("E0515", 120), mutants, deletions, broken)
++    }
++
++    fn dropped_by(said: (&'static str, u32), mutants: &[u32], deletions: &[u32], broken: u32) -> Vec<u32> {
++        let ids = |of: &[u32]| of.iter().map(|&n| mid(n)).collect::<Vec<_>>();
++        let function = Arc::new(Function {
++            said,
++            mutants: ids(mutants),
++            deletions: ids(deletions),
++            broken: BTreeSet::from([mid(broken)]),
++            disabled: Mutex::default(),
++        });
++        let outcome = prune_and_build_workspace(
++            &make_scratch(),
++            &mut Splicer(function.clone()),
++            function.map(),
++            function.active(),
++            &Compiler(function.clone()),
++            &PruneConfig { max_prune_iterations: 128, ..PruneConfig::default() },
++            &CancellationToken::new(),
++            None,
++        )
++        .unwrap();
++        outcome.pruned_mutant_ids.iter().map(|id| id.get()).collect()
++    }
++
++    #[test]
++    fn only_the_mutant_at_fault_is_dropped() {
++        assert_eq!(dropped(&[1, 2, 3], &[1], 2), [2]);
++        assert_eq!(dropped(&[1, 2, 3, 4], &[1, 4], 2), [2]);
++        assert_eq!(dropped(&[1, 2, 3], &[], 2), [2]);
++        assert_eq!(dropped(&[1, 2, 3], &[1], 1), [1]);
++        assert_eq!(dropped(&[2], &[], 2), [2]);
++    }
++
++    #[test]
++    fn an_error_that_points_at_another_mutant_or_at_several_drops_only_the_one_at_fault() {
++        // A moved value is reported at mutant 1, where it is used, and mutant 2 moved it.
++        assert_eq!(dropped_by(("E0382", 1110), &[1, 2, 3], &[], 2), [2]);
++        // A wrong type is reported for the expression around all three.
++        assert_eq!(dropped_by(("E0308", 1010), &[1, 2, 3], &[], 2), [2]);
++    }
++}
+--- a/crates/turtles-exec/src/warm_cache.rs
++++ b/crates/turtles-exec/src/warm_cache.rs
+@@ -3763,7 +3763,7 @@
+     fn warm_cache_v6_isolates_all_13_operator_families_and_rejects_030_upgrade() {
+         assert_eq!(WARM_INDEX_SCHEMA_VERSION, 7);
+         assert_eq!(env!("CARGO_PKG_VERSION"), "0.5.3");
+-        assert_eq!(OperatorFamily::ALL.len(), 13);
++        assert_eq!(OperatorFamily::ALL.len(), 18);
+ 
+         // Every single-family include and exclude scope must produce a pairwise distinct v6 scope_key.
+         let default_scope = sample_scope();
+--- a/crates/turtles-model/src/enums.rs
++++ b/crates/turtles-model/src/enums.rs
+@@ -47,10 +47,15 @@
+     ConditionNegation,
+     MethodSwap,
+     SelectArm,
++    ConditionConstant,
++    StmtDelete,
++    NumberStep,
++    OrderReverse,
++    FieldDelete,
+ }
+ 
+ impl OperatorFamily {
+-    pub const ALL: [Self; 13] = [
++    pub const ALL: [Self; 18] = [
+         Self::Arithmetic,
+         Self::Comparison,
+         Self::Logical,
+@@ -64,6 +69,11 @@
+         Self::ConditionNegation,
+         Self::MethodSwap,
+         Self::SelectArm,
++        Self::ConditionConstant,
++        Self::StmtDelete,
++        Self::NumberStep,
++        Self::OrderReverse,
++        Self::FieldDelete,
+     ];
+ 
+     pub const fn as_str(self) -> &'static str {
+@@ -81,6 +91,11 @@
+             Self::ConditionNegation => "condition_negation",
+             Self::MethodSwap => "method_swap",
+             Self::SelectArm => "select_arm",
++            Self::ConditionConstant => "condition_constant",
++            Self::StmtDelete => "stmt_delete",
++            Self::NumberStep => "number_step",
++            Self::OrderReverse => "order_reverse",
++            Self::FieldDelete => "field_delete",
+         }
+     }
+ }
+@@ -109,6 +124,11 @@
+             "condition_negation" => Ok(Self::ConditionNegation),
+             "method_swap" => Ok(Self::MethodSwap),
+             "select_arm" => Ok(Self::SelectArm),
++            "condition_constant" => Ok(Self::ConditionConstant),
++            "stmt_delete" => Ok(Self::StmtDelete),
++            "number_step" => Ok(Self::NumberStep),
++            "order_reverse" => Ok(Self::OrderReverse),
++            "field_delete" => Ok(Self::FieldDelete),
+             _ => Err("unknown operator family"),
+         }
+     }
+@@ -781,6 +801,11 @@
+             (OperatorFamily::ConditionNegation, "condition_negation"),
+             (OperatorFamily::MethodSwap, "method_swap"),
+             (OperatorFamily::SelectArm, "select_arm"),
++            (OperatorFamily::ConditionConstant, "condition_constant"),
++            (OperatorFamily::StmtDelete, "stmt_delete"),
++            (OperatorFamily::NumberStep, "number_step"),
++            (OperatorFamily::OrderReverse, "order_reverse"),
++            (OperatorFamily::FieldDelete, "field_delete"),
+         ];
+         assert_eq!(OperatorFamily::ALL.len(), expected.len());
+         for (idx, (variant, name)) in expected.iter().enumerate() {
+--- a/crates/turtles-model/src/limits.rs
++++ b/crates/turtles-model/src/limits.rs
+@@ -5,7 +5,7 @@
+ pub const MAX_SOURCE_FILE_BYTES: usize = 4 * 1024 * 1024;
+ pub const MAX_DIFF_BYTES: usize = 16 * 1024 * 1024;
+ pub const MAX_REACH_FILE_BYTES: usize = 16 * 1024 * 1024;
+-pub const MAX_NDJSON_LINE_BYTES: usize = 64 * 1024;
++pub const MAX_NDJSON_LINE_BYTES: usize = 4 * 1024 * 1024;
+ pub const MAX_CARGO_MESSAGE_LINE_BYTES: usize = 4 * 1024 * 1024;
+ pub const MAX_BUILD_STDOUT_BYTES: usize = 64 * 1024 * 1024;
+ pub const MAX_BUILD_STDERR_BYTES: usize = 4 * 1024 * 1024;
+--- a/crates/turtles-model/src/prune.rs
++++ b/crates/turtles-model/src/prune.rs
+@@ -150,6 +150,8 @@
+     pub body_start_byte: usize,
+     pub body_end_byte: usize,
+     pub active_mutant_ids: Vec<MutantId>,
++    /// The active mutants that delete a statement: the first suspects for an error no span explains.
++    pub stmt_delete_ids: Vec<MutantId>,
+ }
+ 
+ impl MutatedFnScope {
+@@ -270,6 +272,12 @@
+         scopes
+     }
+ 
++    pub fn all_mutated_fn_scopes(&self) -> impl Iterator<Item = &MutatedFnScope> {
++        self.mutated_fn_scopes
++            .values()
++            .flat_map(|scopes| scopes.iter())
++    }
++
+     pub fn insert_package_crate_names(
+         &mut self,
+         package_crate_names: BTreeMap<String, BTreeSet<String>>,
+@@ -440,6 +448,14 @@
+     ) -> Result<RespliceResult, TurtlesError> {
+         self.resplice_disabled(disabled_ids)
+     }
++
++    /// Puts disabled mutants back in; `None` where the implementation cannot.
++    fn resplice_readmitted(
++        &mut self,
++        _readmitted_ids: &BTreeSet<MutantId>,
++    ) -> Result<Option<RespliceResult>, TurtlesError> {
++        Ok(None)
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -995,18 +1011,21 @@
+             body_start_byte: 25,
+             body_end_byte: 200,
+             active_mutant_ids: vec![mid(1), mid(2)],
++            stmt_delete_ids: Vec::new(),
+         };
+         let inner = MutatedFnScope {
+             sig_start_byte: 40,
+             body_start_byte: 60,
+             body_end_byte: 120,
+             active_mutant_ids: vec![mid(3)],
++            stmt_delete_ids: Vec::new(),
+         };
+         let inverted = MutatedFnScope {
+             sig_start_byte: 150,
+             body_start_byte: 100,
+             body_end_byte: 80,
+             active_mutant_ids: vec![mid(9)],
++            stmt_delete_ids: Vec::new(),
+         };
+ 
+         assert_eq!(outer.byte_len(), 200);
+--- a/crates/turtles-model/src/report.rs
++++ b/crates/turtles-model/src/report.rs
+@@ -1333,7 +1333,7 @@
+     pub verdict: Verdict,
+     pub duration_ms: u64,
+     pub killing_test: Option<CanonicalTestKey>,
+-    #[serde(default)]
++    #[serde(default, skip_serializing)]
+     pub reaching_tests: Vec<CanonicalTestKey>,
+     pub cached: bool,
+     #[serde(default)]
+--- a/crates/turtles-report/src/stream.rs
++++ b/crates/turtles-report/src/stream.rs
+@@ -273,7 +273,9 @@
+         let final_path = writer.finish().unwrap();
+         assert_eq!(final_path, ws.path().join("target/turtles/outcomes.jsonl"));
+         let loaded = read_outcomes_jsonl(fs::File::open(&final_path).unwrap()).unwrap();
+-        assert_eq!(loaded, all);
++        // The list of reaching tests is not written: over a workspace it would pass the limit of the results.
++        let written: Vec<_> = all.iter().cloned().map(|record| OutcomeRecord { reaching_tests: Vec::new(), ..record }).collect();
++        assert_eq!(loaded, written);
+ 
+         // Overwriting an existing regular file succeeds atomically.
+         let mut overwrite = StreamingOutcomesWriter::open(ws.path(), &out_rel).unwrap();
+--- a/crates/turtles-rewrite/src/diff.rs
++++ b/crates/turtles-rewrite/src/diff.rs
+@@ -16,6 +16,17 @@
+     files: BTreeMap<WorkspaceRelPath, BTreeSet<u32>>,
+ }
+ 
++fn mark_around(
++    files: &mut BTreeMap<WorkspaceRelPath, BTreeSet<u32>>,
++    target: Option<&WorkspaceRelPath>,
++    after: u32,
++) {
++    if let Some(target) = target {
++        let lines = files.entry(target.clone()).or_default();
++        lines.extend([after.saturating_sub(1), after].into_iter().filter(|line| *line > 0));
++    }
++}
++
+ impl DiffScope {
+     /// Reads a unified diff bounded by `MAX_DIFF_BYTES` (`16 MiB`) and parses it fail-closed.
+     pub fn parse_reader<R: Read>(reader: R) -> Result<Self, RewriteError> {
+@@ -111,6 +122,8 @@
+                 let mut old_seen = 0u32;
+                 let mut new_seen = 0u32;
+                 let mut new_line = hunk.new_start;
++                // Lines deleted with nothing in their place are a change of the lines around them.
++                let mut only_deleted = false;
+ 
+                 while old_seen < hunk.old_count || new_seen < hunk.new_count {
+                     let Some(&body_line) = lines.get(idx) else {
+@@ -138,6 +151,9 @@
+ 
+                     match prefix {
+                         b' ' => {
++                            if std::mem::take(&mut only_deleted) {
++                                mark_around(&mut files, current_target.as_ref(), new_line);
++                            }
+                             old_seen = old_seen.checked_add(1).ok_or_else(|| {
+                                 RewriteError::InvalidDiff {
+                                     detail: "hunk old line count overflow".to_owned(),
+@@ -155,6 +171,13 @@
+                             })?;
+                         }
+                         b'-' => {
++                            only_deleted = true;
++                            if hunk.new_count > 0
++                                && new_line > 1
++                                && let Some(target) = current_target.as_ref()
++                            {
++                                files.entry(target.clone()).or_default().insert(new_line - 1);
++                            }
+                             old_seen = old_seen.checked_add(1).ok_or_else(|| {
+                                 RewriteError::InvalidDiff {
+                                     detail: "hunk old line count overflow".to_owned(),
+@@ -162,6 +185,7 @@
+                             })?;
+                         }
+                         b'+' => {
++                            only_deleted = false;
+                             let Some(target) = current_target.as_ref() else {
+                                 return Err(RewriteError::InvalidDiff {
+                                     detail: "added '+' line in diff targeting /dev/null".to_owned(),
+@@ -199,6 +223,11 @@
+                     }
+                 }
+ 
++                if only_deleted {
++                    // A hunk without lines of the new file names the line before the deletion.
++                    let after = if hunk.new_count == 0 { new_line.saturating_add(1) } else { new_line };
++                    mark_around(&mut files, current_target.as_ref(), after);
++                }
+                 just_finished_hunk = true;
+                 continue;
+             }
+@@ -531,7 +560,7 @@
+         let scope = DiffScope::parse_str(diff).unwrap();
+         assert!(!scope.is_empty());
+         assert_eq!(scope.file_count(), 2);
+-        assert_eq!(scope.changed_line_count(), 4);
++        assert_eq!(scope.changed_line_count(), 5);
+         assert_eq!(
+             scope.changed_files().cloned().collect::<Vec<_>>(),
+             vec![rel("src/added.rs"), rel("src/lib.rs")]
+@@ -543,7 +572,7 @@
+                 .iter()
+                 .copied()
+                 .collect::<Vec<_>>(),
+-            vec![2, 3]
++            vec![1, 2, 3]
+         );
+         assert_eq!(
+             scope
+@@ -572,13 +601,29 @@
+ 
+         let scope = DiffScope::parse_reader(diff.as_bytes()).unwrap();
+         assert_eq!(scope.file_count(), 1);
+-        assert_eq!(scope.changed_line_count(), 1);
++        assert_eq!(scope.changed_line_count(), 2);
+         assert!(scope.matches_line_range(&rel("src/math.rs"), 5, 5));
+-        assert!(!scope.matches_line_range(&rel("src/math.rs"), 4, 4));
++        assert!(scope.matches_line_range(&rel("src/math.rs"), 4, 4));
+         assert!(!scope.matches_line_range(&rel("src/math.rs"), 6, 6));
+     }
+ 
+     #[test]
++    fn a_deletion_marks_the_lines_around_it() {
++        let lines = |hunk: &str| -> Vec<u32> {
++            let diff = format!("--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}");
++            let scope = DiffScope::parse_str(&diff).unwrap();
++            scope.changed_lines_for(&rel("src/lib.rs")).unwrap().iter().copied().collect()
++        };
++        // In the middle, at the end of a hunk, with no context at all, and at the top of the file.
++        assert_eq!(lines("@@ -4,3 +4,2 @@\n a\n-b\n c\n"), [4, 5]);
++        assert_eq!(lines("@@ -4,2 +4 @@\n a\n-b\n"), [4, 5]);
++        assert_eq!(lines("@@ -5 +4,0 @@\n-b\n"), [4, 5]);
++        assert_eq!(lines("@@ -1,2 +1 @@\n-a\n b\n"), [1]);
++        // Where something stands in its place, only the line above is added.
++        assert_eq!(lines("@@ -4,3 +4,3 @@\n a\n-b\n+B\n c\n"), [4, 5]);
++    }
++
++    #[test]
+     fn strips_single_a_and_b_prefix_without_mangling_real_nested_a_b_dirs() {
+         let diff = "\
+ --- a/a/mod.rs
+--- a/crates/turtles-rewrite/src/operators.rs
++++ b/crates/turtles-rewrite/src/operators.rs
+@@ -67,6 +67,21 @@
+ /// whenever `OperatorFamily::SelectArm` is enabled.
+ pub const SELECT_ARM_REPLACEMENT_LABELS: [&str; 1] = ["select_arm"];
+ 
++/// Canonical `StmtDelete` replacement label.
++pub const STMT_DELETE_REPLACEMENT_LABEL: &str = "delete_stmt";
++
++/// Canonical `NumberStep` replacement labels.
++pub const NUMBER_STEP_REPLACEMENT_LABELS: [&str; 2] = ["+ 1", "- 1"];
++
++/// Canonical `OrderReverse` replacement label.
++pub const ORDER_REVERSE_REPLACEMENT_LABEL: &str = "reversed";
++
++/// Canonical `FieldDelete` replacement label.
++pub const FIELD_DELETE_REPLACEMENT_LABEL: &str = "delete_field";
++
++/// Canonical `IterEmpty` replacement label.
++pub const ITER_EMPTY_REPLACEMENT_LABEL: &str = "::core::iter::empty()";
++
+ /// Evaluation strategy controlling how a mutated expression renders its switch template
+ /// while preserving operand evaluation order, borrow soundness, and short-circuiting.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+@@ -101,6 +116,18 @@
+     MethodSwapValue,
+     /// Bounded selective descent into `tokio::select!`/`futures::select!` arm bodies after `=>`.
+     SelectArmDescent,
++    /// Evaluate an `if` condition once and hand on `true` or `false` instead when a mutant is active.
++    ConditionConstant,
++    /// Run a statement whose value is discarded only while its mutant is not active.
++    StmtDelete,
++    /// Evaluate an integer once and hand on its neighbour when a mutant is active.
++    NumberStep,
++    /// Build an array or `vec!` once and reverse it when the mutant is active.
++    OrderReverse,
++    /// Take a field from the base of its struct expression when the mutant is active.
++    FieldDelete,
++    /// Cut the returned iterator to nothing when the mutant is active.
++    IterEmpty,
+ }
+ 
+ /// Switch-native mutation operator kinds covering all 28 `syn::BinOp` binary/compound
+@@ -170,6 +197,18 @@
+     IsErr,
+     MethodMin,
+     MethodMax,
++    // `if` / `else if` condition fixed to a constant
++    ConditionConstant,
++    // Deletion of a call or assignment statement
++    StmtDelete,
++    // Integer one larger or smaller
++    NumberStep,
++    // Array or `vec!` in reverse
++    OrderReverse,
++    // Field that the base of the struct expression would give
++    FieldDelete,
++    // Iterator a function returns
++    IterEmpty,
+ }
+ 
+ impl OperatorKind {
+@@ -321,6 +360,12 @@
+             | Self::IsErr
+             | Self::MethodMin
+             | Self::MethodMax => OperatorFamily::MethodSwap,
++            Self::ConditionConstant => OperatorFamily::ConditionConstant,
++            Self::StmtDelete => OperatorFamily::StmtDelete,
++            Self::NumberStep => OperatorFamily::NumberStep,
++            Self::OrderReverse => OperatorFamily::OrderReverse,
++            Self::FieldDelete => OperatorFamily::FieldDelete,
++            Self::IterEmpty => OperatorFamily::FnValue,
+         }
+     }
+ 
+@@ -376,6 +421,12 @@
+             Self::IsErr => "is_err",
+             Self::MethodMin => "min",
+             Self::MethodMax => "max",
++            Self::ConditionConstant => "cond",
++            Self::StmtDelete => ";",
++            Self::NumberStep => "int",
++            Self::OrderReverse => "[]",
++            Self::FieldDelete => "field",
++            Self::IterEmpty => "fn",
+         }
+     }
+ 
+@@ -424,6 +475,12 @@
+             | Self::IsOk
+             | Self::IsErr => OperandEvalStrategy::MethodSwapBorrow,
+             Self::MethodMin | Self::MethodMax => OperandEvalStrategy::MethodSwapValue,
++            Self::ConditionConstant => OperandEvalStrategy::ConditionConstant,
++            Self::StmtDelete => OperandEvalStrategy::StmtDelete,
++            Self::NumberStep => OperandEvalStrategy::NumberStep,
++            Self::OrderReverse => OperandEvalStrategy::OrderReverse,
++            Self::FieldDelete => OperandEvalStrategy::FieldDelete,
++            Self::IterEmpty => OperandEvalStrategy::IterEmpty,
+         }
+     }
+ }
+@@ -670,6 +727,37 @@
+             vec![OperatorReplacement::op("min")],
+         );
+ 
++        // Constant `if` conditions and deleted statements
++        table.insert(
++            OperatorKind::ConditionConstant,
++            vec![
++                OperatorReplacement::op("true"),
++                OperatorReplacement::op("false"),
++            ],
++        );
++        table.insert(
++            OperatorKind::StmtDelete,
++            vec![OperatorReplacement::delete(STMT_DELETE_REPLACEMENT_LABEL)],
++        );
++
++        // Neighbouring integers and reversed order
++        table.insert(
++            OperatorKind::NumberStep,
++            NUMBER_STEP_REPLACEMENT_LABELS.map(OperatorReplacement::op).to_vec(),
++        );
++        table.insert(
++            OperatorKind::OrderReverse,
++            vec![OperatorReplacement::op(ORDER_REVERSE_REPLACEMENT_LABEL)],
++        );
++        table.insert(
++            OperatorKind::FieldDelete,
++            vec![OperatorReplacement::delete(FIELD_DELETE_REPLACEMENT_LABEL)],
++        );
++        table.insert(
++            OperatorKind::IterEmpty,
++            vec![OperatorReplacement::op(ITER_EMPTY_REPLACEMENT_LABEL)],
++        );
++
+         Self {
+             table,
+             enabled_families: OperatorFamily::ALL.into_iter().collect(),
+@@ -998,7 +1086,7 @@
+         use turtles_model::OperatorFamily;
+ 
+         let default_reg = OperatorRegistry::default_v1();
+-        assert_eq!(default_reg.enabled_families().len(), 13);
++        assert_eq!(default_reg.enabled_families().len(), 18);
+         for family in OperatorFamily::ALL {
+             assert!(default_reg.is_family_enabled(family));
+         }
+@@ -1048,6 +1136,7 @@
+             only_fn_value.ordered_operator_pairs().len(),
+             super::CORE_FN_VALUE_REPLACEMENT_LABELS.len()
+                 + super::RECURSIVE_FN_VALUE_REPLACEMENT_LABELS.len()
++                + 1, // the empty iterator
+         );
+         assert!(
+             only_fn_value
+--- a/crates/turtles-rewrite/src/prune.rs
++++ b/crates/turtles-rewrite/src/prune.rs
+@@ -641,6 +641,7 @@
+     scratch_workspace_root: PathBuf,
+     entries: Vec<PlannedFileEntry>,
+     disabled_ids: BTreeSet<MutantId>,
++    readmitted_ids: BTreeSet<MutantId>,
+     restored_const_fns: BTreeSet<StrippedConstFnKey>,
+     attribution_map: WorkspaceAttributionMap,
+ }
+@@ -785,6 +786,7 @@
+             scratch_workspace_root: scratch_workspace_root.to_path_buf(),
+             entries,
+             disabled_ids,
++            readmitted_ids: BTreeSet::new(),
+             restored_const_fns: BTreeSet::new(),
+             attribution_map,
+         };
+@@ -931,6 +933,7 @@
+         self.disabled_ids.extend(disabled_ids.iter().copied());
+         self.restored_const_fns
+             .extend(restored_const_fns.iter().cloned());
++        let readmitted = std::mem::take(&mut self.readmitted_ids);
+ 
+         let mut updated_files = Vec::new();
+         for entry in &mut self.entries {
+@@ -942,7 +945,13 @@
+                 .stripped_const_fn_keys
+                 .iter()
+                 .any(|key| self.restored_const_fns.contains(key));
+-            if !has_newly_disabled && !has_newly_restored {
++            let has_readmitted = !readmitted.is_empty()
++                && entry
++                    .plan
++                    .sites()
++                    .iter()
++                    .any(|site| readmitted.contains(&site.id));
++            if !has_newly_disabled && !has_newly_restored && !has_readmitted {
+                 continue;
+             }
+ 
+@@ -991,6 +1000,15 @@
+             attribution_map: self.attribution_map.clone(),
+         })
+     }
++
++    fn resplice_readmitted(
++        &mut self,
++        readmitted_ids: &BTreeSet<MutantId>,
++    ) -> Result<Option<RespliceResult>, TurtlesError> {
++        self.disabled_ids.retain(|id| !readmitted_ids.contains(id));
++        self.readmitted_ids = readmitted_ids.clone();
++        self.resplice_disabled(&BTreeSet::new()).map(Some)
++    }
+ }
+ 
+ fn map_rewrite_error(err: RewriteError) -> TurtlesError {
+--- a/crates/turtles-rewrite/src/schemata/collect.rs
++++ b/crates/turtles-rewrite/src/schemata/collect.rs
+@@ -100,6 +100,9 @@
+     Block(&'a syn::Block),
+     Stmt(&'a syn::Stmt),
+     Expr(&'a syn::Expr, ExprCtx),
++    NumberOperand(&'a syn::Expr, ExprCtx),
++    StructWithBase(&'a syn::ExprStruct),
++    ConstClosure(&'a syn::Expr, String),
+     MatchArm {
+         arm: &'a syn::Arm,
+         allow_arm_delete: bool,
+@@ -157,6 +160,8 @@
+     pub(super) select_depth: usize,
+     pub(super) unsafe_depth: usize,
+     pub(super) primitive_scopes: Vec<PrimitiveScopeFrame>,
++    pub(super) int_consts: std::collections::BTreeSet<String>,
++    pub(super) iterator_tails: Vec<(SourceSpan, SourceSpan, Vec<String>)>,
+ }
+ 
+ pub(super) struct PlanCollector<'a, 'src> {
+@@ -217,6 +222,8 @@
+         select_depth: 0,
+         unsafe_depth: 0,
+         primitive_scopes: Vec::new(),
++        int_consts: std::collections::BTreeSet::new(),
++        iterator_tails: Vec::new(),
+     };
+     {
+         let mut collector = PlanCollector {
+@@ -272,6 +279,7 @@
+                         && !has_inactive_host_cfg(&item_const.attrs, host_cfg)
+                     {
+                         self.const_env.register_const_item(item_const);
++                        self.note_int_const(item_const);
+                     }
+                 }
+                 syn::Item::Mod(item_mod) => {
+@@ -302,6 +310,7 @@
+                         && !has_inactive_host_cfg(&item_const.attrs, host_cfg)
+                     {
+                         self.const_env.register_const_item(item_const);
++                        self.note_int_const(item_const);
+                     }
+                 }
+                 syn::Item::Mod(item_mod) => {
+@@ -403,6 +412,9 @@
+                     self.visit_expr(expr, ctx)?;
+                 }
+             }
++            WorkItem::NumberOperand(expr, ctx) => self.visit_number_operand(expr, ctx)?,
++            WorkItem::StructWithBase(owner) => self.visit_struct_with_base(owner)?,
++            WorkItem::ConstClosure(closure, name) => self.visit_const_closure(closure, name)?,
+             WorkItem::MatchArm {
+                 arm,
+                 allow_arm_delete,
+@@ -594,11 +606,14 @@
+         generics: &'a syn::Generics,
+         ty: &'a syn::Type,
+         span: proc_macro2::Span,
++        name: &syn::Ident,
++        value: &'a syn::Expr,
+     ) {
+         if self.record_test_exclusion(attrs) || self.record_inactive_cfg_exclusion(attrs, span) {
+             return;
+         }
+         self.record_skip(SkipMetricCategory::Const, span);
++        self.push_const_closures(name, value);
+         self.worklist.push(WorkItem::Generics(generics));
+         self.worklist.push(WorkItem::Type(ty));
+     }
+@@ -627,6 +642,8 @@
+                     &item_const.generics,
+                     &item_const.ty,
+                     item_const.span(),
++                    &item_const.ident,
++                    &item_const.expr,
+                 );
+             }
+             syn::Item::Static(item_static) => {
+@@ -634,6 +651,7 @@
+                     && !self.record_inactive_cfg_exclusion(&item_static.attrs, item_static.span())
+                 {
+                     self.record_skip(SkipMetricCategory::Static, item_static.span());
++                    self.push_const_closures(&item_static.ident, &item_static.expr);
+                     self.worklist.push(WorkItem::Type(&item_static.ty));
+                 }
+             }
+@@ -915,6 +933,8 @@
+                     &impl_const.generics,
+                     &impl_const.ty,
+                     impl_const.span(),
++                    &impl_const.ident,
++                    &impl_const.expr,
+                 );
+             }
+             syn::ImplItem::Type(impl_type) => {
+@@ -942,8 +962,9 @@
+                 {
+                     return Ok(());
+                 }
+-                if trait_const.default.is_some() {
++                if let Some((_, value)) = &trait_const.default {
+                     self.record_skip(SkipMetricCategory::Const, trait_const.span());
++                    self.push_const_closures(&trait_const.ident, value);
+                 }
+                 self.worklist
+                     .push(WorkItem::Generics(&trait_const.generics));
+@@ -1041,9 +1062,14 @@
+                 self.worklist.push(WorkItem::Pat(&local.pat));
+             }
+             syn::Stmt::Item(item) => self.worklist.push(WorkItem::Item(item)),
+-            syn::Stmt::Expr(expr, _) => self
+-                .worklist
+-                .push(WorkItem::Expr(expr, ExprCtx::STMT_OR_ARM_START)),
++            syn::Stmt::Expr(expr, semi) => {
++                if semi.is_some() {
++                    self.plan_stmt_delete(expr)?;
++                }
++                self.plan_iter_empty(expr)?;
++                self.worklist
++                    .push(WorkItem::Expr(expr, ExprCtx::STMT_OR_ARM_START));
++            }
+             syn::Stmt::Macro(stmt_macro) => {
+                 if !self.record_test_exclusion(&stmt_macro.attrs)
+                     && !self.record_inactive_cfg_exclusion(&stmt_macro.attrs, stmt_macro.span())
+@@ -1071,6 +1097,7 @@
+         {
+             return Ok(());
+         }
++        self.note_iterator_tail(sig, block, enclosing_generics)?;
+         let fn_plan = plan_fn_value(
+             sig,
+             attrs,
+@@ -1217,7 +1244,10 @@
+             operator.source_token(),
+         );
+ 
+-        let replacements = self.config.registry.replacements(operator).to_vec();
++        let mut replacements = self.config.registry.replacements(operator).to_vec();
++        if let PlannedNodeKind::IterEmpty { values } = &kind {
++            replacements.extend(values.iter().map(|value| OperatorReplacement::dynamic(format!("::core::iter::once({value})"), value.clone())));
++        }
+         let arms = self.allocate_mutant_arms_from_slice(
+             operator,
+             span,
+@@ -1445,7 +1475,7 @@
+     #[case::const_param_default("pub struct Buf<const N: usize = { 1 + 2 }>([u8; N]);\n")]
+     #[case::expr_const("pub fn f() -> i32 { const { 1 + 2 } }\n")]
+     #[case::type_array_len("pub fn f(x: [u8; 2 + 2]) -> usize { x.len() }\n")]
+-    #[case::expr_repeat_len("pub fn f() -> [u8; 4] { [0u8; 2 + 2] }\n")]
++    #[case::expr_repeat_len("pub fn f(x: u8) -> [u8; 4] { [x; 2 + 2] }\n")]
+     #[case::generic_arg_const("pub struct G<const N: usize>;\npub fn f() -> G<{ 1 + 1 }> { G }\n")]
+     #[case::unsafe_block("pub fn f(x: i32) -> i32 { unsafe { x + 1 } }\n")]
+     #[case::unsafe_fn("pub unsafe fn f(x: i32) -> i32 { x + 1 }\n")]
+@@ -1454,7 +1484,7 @@
+     #[case::const_unsafe_fn("pub const unsafe fn f(x: i32) -> i32 { x + 1 }\n")]
+     #[case::macro_expr("pub fn f(x: i32) { println!(\"{}\", x + 1); }\n")]
+     #[case::match_guard(
+-        "pub fn f(x: Option<i32>) -> i32 { match x { Some(n) if let Some(m) = Some(n + 1) => m, None => 0 } }\n"
++        "pub fn f(x: Option<i32>, y: i32) -> i32 { match x { Some(n) if let Some(m) = Some(n + 1) => m, None => y } }\n"
+     )]
+     #[case::test_attr("#[test]\nfn my_test() { let _ = 1 + 2; }\n")]
+     #[case::cfg_test_mod("#[cfg(test)]\nmod tests { fn helper() -> i32 { 1 + 2 } }\n")]
+@@ -1524,7 +1554,7 @@
+         let opt_in_cfg = RewriteConfig::new("demo").with_allow_unsafe(true);
+         let mut opt_id = 1;
+         let opt_in_out = rewrite_file(&source, &opt_in_cfg, &mut opt_id, None).unwrap();
+-        assert_eq!(opt_in_out.active_sites.len(), 15);
++        assert_eq!(opt_in_out.active_sites.len(), 21);
+         assert_eq!(opt_in_out.skips().const_context, 0);
+         assert_eq!(opt_in_out.skips().unsafe_block, 0);
+         assert_eq!(opt_in_out.stripped_const_fns.len(), 1);
+--- a/crates/turtles-rewrite/src/schemata/cond_and_method.rs
++++ b/crates/turtles-rewrite/src/schemata/cond_and_method.rs
+@@ -68,6 +68,7 @@
+         self.const_env.push_block_scope();
+         self.worklist.push(WorkItem::PopConstScope);
+         self.worklist.push(WorkItem::Block(&expr_if.then_branch));
++        self.plan_condition_constant(&expr_if.cond, expr_if.if_token.span())?;
+         self.plan_condition_and_push(&expr_if.cond, expr_if.if_token.span())?;
+         Ok(())
+     }
+@@ -83,6 +84,41 @@
+         Ok(())
+     }
+ 
++    /// Fixes an `if` condition to `true` and `false`; a `while` condition is left out, since `true` only times out.
++    fn plan_condition_constant(
++        &mut self,
++        cond: &'a syn::Expr,
++        keyword_span: proc_macro2::Span,
++    ) -> Result<(), RewriteError> {
++        if super::match_arm::bool_lit_value(cond).is_some()
++            || matches!(
++                classify_condition(cond),
++                ConditionClass::BareLet | ConditionClass::LetChain
++            )
++            || self
++                .config
++                .registry
++                .replacements(OperatorKind::ConditionConstant)
++                .is_empty()
++        {
++            return Ok(());
++        }
++        let node_span = self.line_index.span_from_proc_macro2(cond.span())?;
++        let op_span = self.line_index.span_from_proc_macro2(keyword_span)?;
++        if let Some(node_idx) = self.register_planned_node(
++            OperatorKind::ConditionConstant,
++            node_span,
++            op_span,
++            None,
++            PlannedNodeKind::ConditionConstant,
++            false,
++        )? {
++            self.parent_stack.push(node_idx);
++            self.worklist.push(WorkItem::PopParentNode);
++        }
++        Ok(())
++    }
++
+     fn plan_condition_and_push(
+         &mut self,
+         cond: &'a syn::Expr,
+@@ -192,7 +228,7 @@
+         if let Some(turbofish) = &call.turbofish {
+             self.worklist.push(WorkItem::AngleArgs(turbofish));
+         }
+-        self.push_exprs_rev(call.args.iter());
++        self.push_number_operands_rev(call.args.iter());
+         self.worklist
+             .push(WorkItem::Expr(&call.receiver, ctx.left_continuation()));
+         Ok(())
+--- a/crates/turtles-rewrite/src/schemata/field_and_const.rs
++++ b/crates/turtles-rewrite/src/schemata/field_and_const.rs
+@@ -0,0 +1,247 @@
++//! Fields taken away where the rest of a struct comes from a base, and closures inside constants and statics.
++
++use proc_macro2::{Group, Literal, TokenStream, TokenTree};
++use syn::spanned::Spanned;
++use syn::visit::Visit;
++
++use super::attrs::{has_inactive_host_cfg, has_test_attr};
++use super::collect::{ExprCtx, PlanCollector, WorkItem};
++use super::fn_value::iterator_item_values;
++use super::fn_value_generics::EnclosingGenericScope;
++use super::{PlannedFnScope, PlannedNodeKind};
++use crate::RewriteError;
++use crate::operators::OperatorKind;
++use crate::source::SourceSpan;
++
++/// The outermost closures of an expression: their bodies run like a function's, whatever they stand in.
++#[derive(Default)]
++struct Closures<'a>(Vec<&'a syn::Expr>);
++
++impl<'a> Visit<'a> for Closures<'a> {
++    fn visit_expr(&mut self, expr: &'a syn::Expr) {
++        if matches!(expr, syn::Expr::Closure(_)) {
++            self.0.push(expr);
++        } else {
++            syn::visit::visit_expr(self, expr);
++        }
++    }
++
++    fn visit_item(&mut self, _: &'a syn::Item) {}
++}
++
++/// Writes every string that goes on over a line break with escapes instead.
++fn strings_in_one_line(tokens: TokenStream) -> TokenStream {
++    tokens
++        .into_iter()
++        .map(|token| match token {
++            TokenTree::Group(group) => {
++                TokenTree::Group(Group::new(group.delimiter(), strings_in_one_line(group.stream())))
++            }
++            TokenTree::Literal(literal) if literal.to_string().contains('\n') => {
++                match syn::parse_str::<syn::LitStr>(&literal.to_string()) {
++                    Ok(text) => TokenTree::Literal(Literal::string(&text.value())),
++                    Err(_) => TokenTree::Literal(literal),
++                }
++            }
++            other => other,
++        })
++        .collect()
++}
++
++/// The `Iterator` bound of a function that returns `impl Iterator`, with whatever bounds after it.
++fn returned_iterator(sig: &syn::Signature) -> Option<&syn::TraitBound> {
++    let syn::ReturnType::Type(_, ty) = &sig.output else {
++        return None;
++    };
++    let syn::Type::ImplTrait(impl_trait) = &**ty else {
++        return None;
++    };
++    impl_trait.bounds.iter().find_map(|bound| match bound {
++        syn::TypeParamBound::Trait(bound) if bound.path.segments.last().is_some_and(|segment| segment.ident == "Iterator") => Some(bound),
++        _ => None,
++    })
++}
++
++impl<'a> PlanCollector<'a, '_> {
++    pub(super) fn note_iterator_tail(&mut self, sig: &syn::Signature, block: &syn::Block, enclosing_generics: Option<&EnclosingGenericScope>) -> Result<(), RewriteError> {
++        if let Some(syn::Stmt::Expr(tail, None)) = block.stmts.last()
++            && let Some(bound) = returned_iterator(sig)
++        {
++            let tail = self.line_index.span_from_proc_macro2(tail.span())?;
++            let fn_token = self.line_index.span_from_proc_macro2(sig.fn_token.span())?;
++            self.iterator_tails.push((tail, fn_token, iterator_item_values(bound, sig, enclosing_generics)));
++        }
++        Ok(())
++    }
++
++    pub(super) fn plan_iter_empty(&mut self, expr: &'a syn::Expr) -> Result<(), RewriteError> {
++        let span = self.line_index.span_from_proc_macro2(expr.span())?;
++        let Some(known) = self.iterator_tails.iter().position(|(tail, ..)| *tail == span) else {
++            return Ok(());
++        };
++        let (_, op_span, values) = self.iterator_tails.swap_remove(known);
++        if let Some(node_idx) = self.register_planned_node(OperatorKind::IterEmpty, span, op_span, None, PlannedNodeKind::IterEmpty { values }, false)? {
++            self.parent_stack.push(node_idx);
++            self.worklist.push(WorkItem::PopParentNode);
++        }
++        Ok(())
++    }
++
++    /// The source of a span in one line, since a rewritten file keeps its line numbers.
++    fn one_line(&self, span: SourceSpan) -> Result<String, RewriteError> {
++        let text = self.source_text.get(span.start..span.end).unwrap_or_default();
++        let tokens: TokenStream = text.parse().map_err(|err| RewriteError::SyntaxParse {
++            detail: format!("failed to re-tokenize a struct expression: {err}"),
++        })?;
++        Ok(strings_in_one_line(tokens).to_string())
++    }
++
++    /// The struct expression without one of its fields, whose value then comes from the base.
++    fn without_field(&self, owner: &syn::ExprStruct, base: &syn::Expr, left_out: usize) -> Result<String, RewriteError> {
++        let start = owner.qself.as_ref().map_or_else(|| owner.path.span(), |qself| qself.lt_token.span());
++        let start = self.line_index.span_from_proc_macro2(start)?.start;
++        let end = self.line_index.span_from_proc_macro2(owner.brace_token.span.open())?.start;
++        let mut text = self.one_line(SourceSpan { start, end })?;
++        text.push_str(" { ");
++        for (index, field) in owner.fields.iter().enumerate() {
++            if index != left_out {
++                text.push_str(&self.one_line(self.line_index.span_from_proc_macro2(field.span())?)?);
++                text.push_str(", ");
++            }
++        }
++        text.push_str("..");
++        text.push_str(&self.one_line(self.line_index.span_from_proc_macro2(base.span())?)?);
++        text.push_str(" }");
++        Ok(text)
++    }
++
++    pub(super) fn visit_struct_with_base(&mut self, owner: &'a syn::ExprStruct) -> Result<(), RewriteError> {
++        let wanted = !self.config.registry.replacements(OperatorKind::FieldDelete).is_empty();
++        if let Some(base) = owner.rest.as_deref().filter(|_| wanted) {
++            let span = self.line_index.span_from_proc_macro2(owner.span())?;
++            for (index, field) in owner.fields.iter().enumerate() {
++                if has_test_attr(&field.attrs) || has_inactive_host_cfg(&field.attrs, self.config.host_cfg.as_ref()) {
++                    continue;
++                }
++                let name_span = self.line_index.span_from_proc_macro2(field.member.span())?;
++                let without = self.without_field(owner, base, index)?;
++                if let Some(node_idx) = self.register_planned_node(
++                    OperatorKind::FieldDelete,
++                    span,
++                    name_span,
++                    None,
++                    PlannedNodeKind::FieldDelete { without },
++                    true,
++                )? {
++                    self.parent_stack.push(node_idx);
++                    self.worklist.push(WorkItem::PopParentNode);
++                }
++            }
++        }
++        self.push_struct_parts(owner);
++        Ok(())
++    }
++
++    pub(super) fn push_const_closures(&mut self, name: &syn::Ident, value: &'a syn::Expr) {
++        let mut closures = Closures::default();
++        closures.visit_expr(value);
++        self.worklist
++            .extend(closures.0.into_iter().rev().map(|closure| WorkItem::ConstClosure(closure, name.to_string())));
++    }
++
++    /// A closure in a constant is a function of its own, named after the constant.
++    pub(super) fn visit_const_closure(&mut self, closure: &'a syn::Expr, name: String) -> Result<(), RewriteError> {
++        let span = self.line_index.span_from_proc_macro2(closure.span())?;
++        self.tracker.push(name);
++        let scope = self.fn_scopes.len();
++        self.fn_scope_stack.push(scope);
++        self.fn_scopes.push(PlannedFnScope {
++            sig_span: span,
++            body_span: span,
++            mutant_ids: Vec::new(),
++        });
++        self.worklist.push(WorkItem::PopItemPath);
++        self.worklist.push(WorkItem::PopFnScope);
++        self.worklist.push(WorkItem::Expr(closure, ExprCtx::NONE));
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use turtles_model::{OperatorFamily, WorkspaceRelPath};
++
++    use super::super::{RewriteConfig, RewriteOutput, rewrite_file};
++    use crate::SourceFile;
++    use crate::operators::OperatorRegistry;
++
++    fn rewritten(code: &str, families: &[OperatorFamily]) -> RewriteOutput {
++        let source = SourceFile::from_text(WorkspaceRelPath::try_from("src/lib.rs").unwrap(), code.to_owned()).unwrap();
++        let mut cfg = RewriteConfig::new("demo");
++        cfg.registry = OperatorRegistry::default_v1().with_enabled_families(families.iter().copied().collect());
++        let out = rewrite_file(&source, &cfg, &mut 1, None).unwrap();
++        syn::parse_file(&out.rewritten_source).expect("the rewritten source parses");
++        assert_eq!(out.rewritten_source.matches('\n').count(), code.matches('\n').count());
++        out
++    }
++
++    #[test]
++    fn a_field_is_taken_from_the_base_and_only_where_there_is_one() {
++        let code = "fn f(a: u8, old: S) -> S {\n    g(S { a, b: 2 });\n    g(S { a, ..old.clone() });\n    S {\n        a,\n        b: h(a),\n        ..old\n    }\n}\n";
++        let out = rewritten(code, &[OperatorFamily::FieldDelete]);
++        let lines: Vec<u32> = out.active_sites.iter().map(|site| site.location.line).collect();
++        assert_eq!(lines, [3, 5, 6]);
++        for text in ["S { ..old . clone () }", "S { b : h (a), ..old }", "S { a, ..old }"] {
++            assert!(out.rewritten_source.contains(text), "{text}: {}", out.rewritten_source);
++        }
++    }
++
++    #[test]
++    fn an_array_is_filled_and_only_a_const_fn_needs_its_length() {
++        let out = rewritten("fn f() -> [String; 3] {
++    g()
++}
++const fn h() -> [u8; N] {
++    B
++}
++", &[OperatorFamily::FnValue]);
++        let found: Vec<&str> = out.active_sites.iter().map(|site| site.replacement.label.as_ref()).collect();
++        assert_eq!(found[1], "::core::array::from_fn(|_| ::std::string::String::from(\"xyzzy\"))");
++        assert_eq!(found[2..], ["[0; N]", "[1; N]"]);
++    }
++
++    #[test]
++    fn a_base_with_a_text_over_two_lines_keeps_the_line_numbers() {
++        let out = rewritten("fn f(a: u8) -> S {\n    S {\n        a,\n        ..base(\"one \\\n            two\")\n    }\n}\n", &[OperatorFamily::FieldDelete]);
++        assert!(out.rewritten_source.contains("base (\"one two\")"), "{}", out.rewritten_source);
++    }
++
++    #[test]
++    fn a_returned_iterator_is_emptied_and_what_it_is_made_of_keeps_its_changes() {
++        let code = "fn f(v: &[u8]) -> impl Iterator<Item = &u8> + '_ {\n    let n = g();\n    v.iter()\n        .filter(move |x| **x > n)\n}\nfn h() -> impl Debug {\n    k()\n}\n";
++        let out = rewritten(code, &[OperatorFamily::FnValue, OperatorFamily::Comparison]);
++        let found: Vec<(u32, &str)> = out.active_sites.iter().map(|site| (site.location.line, site.replacement.label.as_ref())).collect();
++        assert_eq!(found.first(), Some(&(1, "::core::iter::empty()")));
++        assert!(found.len() > 1 && found.iter().all(|(line, _)| *line < 6), "{found:?}");
++    }
++
++    #[test]
++    fn a_returned_iterator_a_set_and_a_map_get_one_wrong_element() {
++        let code = "fn f() -> impl Iterator<Item = u8> {\n    g()\n}\nfn s() -> BTreeSet<bool> {\n    g()\n}\nfn m() -> HashMap<String, u8> {\n    g()\n}\n";
++        let out = rewritten(code, &[OperatorFamily::FnValue]);
++        let found: Vec<&str> = out.active_sites.iter().map(|site| site.replacement.label.as_ref()).collect();
++        for wanted in ["::core::iter::once(1)", "::std::collections::BTreeSet::from([true])", "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), 1)])"] {
++            assert!(found.contains(&wanted), "{wanted}: {found:?}");
++        }
++    }
++
++    #[test]
++    fn a_closure_in_a_constant_is_changed_and_the_constant_is_not() {
++        let code = "const N: usize = 4 * 2;\nconst CHECKS: [(fn(&[u8]) -> bool, usize); 2] = [\n    (|x| x.len() > 1, 3),\n    (|x| !x.contains(&0), 4),\n];\n\
++                    static WORDS: LazyLock<Vec<u8>> = LazyLock::new(|| {\n    let mut v = Vec::new();\n    v.push(1);\n    v\n});\n";
++        let out = rewritten(code, &OperatorFamily::ALL);
++        let mut found: Vec<(u32, &str)> = out.active_sites.iter().map(|site| (site.location.line, site.enclosing_item_path.as_str())).collect();
++        found.dedup();
++        assert_eq!(found, [(3, "CHECKS"), (4, "CHECKS"), (8, "WORDS")]);
++    }
++}
+--- a/crates/turtles-rewrite/src/schemata/fn_value.rs
++++ b/crates/turtles-rewrite/src/schemata/fn_value.rs
+@@ -2,6 +2,7 @@
+ //! synthesis, anti-noise/trivial-body filtering, and inner-attribute-safe
+ //! prologue placement.
+ 
++use syn::spanned::Spanned;
+ use turtles_model::SkipMetricCategory;
+ 
+ use super::fn_value_generics::{EnclosingGenericScope, FnGenericScope};
+@@ -22,7 +23,7 @@
+ pub const MAX_FN_VALUE_TYPE_DEPTH: usize = 128;
+ 
+ /// Deterministic upper bound on `FnValue` replacement candidates emitted per function.
+-pub const MAX_FN_VALUE_CANDIDATES_PER_FN: usize = 12;
++pub const MAX_FN_VALUE_CANDIDATES_PER_FN: usize = usize::MAX;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub(super) enum CowKind {
+@@ -44,15 +45,19 @@
+     Option(Option<Box<ReturnTypeSpec>>),
+     Result(Option<Box<ReturnTypeSpec>>),
+     Vec(Option<Box<ReturnTypeSpec>>),
+-    HashMap,
+-    BTreeMap,
+-    HashSet,
+-    BTreeSet,
++    HashMap(Option<Box<ReturnTypeSpec>>),
++    BTreeMap(Option<Box<ReturnTypeSpec>>),
++    HashSet(Option<Box<ReturnTypeSpec>>),
++    BTreeSet(Option<Box<ReturnTypeSpec>>),
+     PathBuf,
+     OsString,
+     Cow(CowKind),
+     Tuple(Vec<ReturnTypeSpec>),
+     DefaultFallback,
++    SharedSlice(Option<Box<ReturnTypeSpec>>),
++    Shared(Box<ReturnTypeSpec>),
++    Mutable(Box<ReturnTypeSpec>),
++    Array(Box<ReturnTypeSpec>, String),
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -160,7 +165,7 @@
+ fn is_excluded_trait_method(enclosing_trait: Option<&str>, fn_name: &str) -> bool {
+     matches!(
+         (enclosing_trait, fn_name),
+-        (Some("Default"), "default") | (Some("Debug" | "Display"), "fmt")
++        (Some("Default"), "default")
+     )
+ }
+ 
+@@ -302,7 +307,6 @@
+     };
+     match unwrap_type_parens(ty) {
+         syn::Type::ImplTrait(_) | syn::Type::Ptr(_) | syn::Type::Never(_) => true,
+-        syn::Type::Reference(reference) => reference.mutability.is_some(),
+         _ => false,
+     }
+ }
+@@ -359,13 +363,26 @@
+             }
+             Some(ReturnTypeSpec::Tuple(elems))
+         }
++        syn::Type::Array(array) => {
++            let len = array.len.span().source_text().filter(|len| !len.contains('\n'))?;
++            let elem = classify_type(&array.elem, scope, skipped_unbounded_generic, is_const_fn)?;
++            Some(ReturnTypeSpec::Array(Box::new(elem), len))
++        }
+         syn::Type::Reference(reference) if reference.mutability.is_none() => {
+-            if is_plain_str_type(&reference.elem) {
+-                Some(ReturnTypeSpec::SharedStr)
+-            } else {
+-                None
++            match unwrap_type_parens(&reference.elem) {
++                inner if is_plain_str_type(inner) => Some(ReturnTypeSpec::SharedStr),
++                syn::Type::Slice(slice) => Some(ReturnTypeSpec::SharedSlice(
++                    classify_type(&slice.elem, scope, skipped_unbounded_generic, is_const_fn).map(Box::new),
++                )),
++                inner @ syn::Type::Path(_) => {
++                    classify_type(inner, scope, skipped_unbounded_generic, is_const_fn).map(|spec| ReturnTypeSpec::Shared(Box::new(spec)))
++                }
++                _ => None,
+             }
+         }
++        syn::Type::Reference(reference) if matches!(unwrap_type_parens(&reference.elem), syn::Type::Path(_)) => {
++            classify_type(&reference.elem, scope, skipped_unbounded_generic, is_const_fn).map(|spec| ReturnTypeSpec::Mutable(Box::new(spec)))
++        }
+         syn::Type::Path(type_path) => {
+             if type_path.qself.is_some() {
+                 return try_default_fallback(ty, scope, skipped_unbounded_generic, is_const_fn);
+@@ -433,6 +450,14 @@
+     }
+ 
+     if last.ident == "Result"
++        && matches!(last.arguments, syn::PathArguments::None)
++        && segments.len() > 1
++        && segments[segments.len() - 2].ident == "fmt"
++    {
++        return Some(ReturnTypeSpec::Result(Some(Box::new(ReturnTypeSpec::Unit))));
++    }
++
++    if last.ident == "Result"
+         && let Some(type_args) = extract_angle_type_args(&last.arguments, true)
+         && matches!(type_args.len(), 1 | 2)
+     {
+@@ -456,28 +481,28 @@
+         && let Some(type_args) = extract_angle_type_args(&last.arguments, false)
+         && type_args.len() == 2
+     {
+-        return Some(ReturnTypeSpec::HashMap);
++        return Some(ReturnTypeSpec::HashMap(map_entry(&type_args, scope, skipped_unbounded_generic, is_const_fn)));
+     }
+ 
+     if is_btreemap_type_segments(leading_colon, &segments)
+         && let Some(type_args) = extract_angle_type_args(&last.arguments, false)
+         && type_args.len() == 2
+     {
+-        return Some(ReturnTypeSpec::BTreeMap);
++        return Some(ReturnTypeSpec::BTreeMap(map_entry(&type_args, scope, skipped_unbounded_generic, is_const_fn)));
+     }
+ 
+     if is_hashset_type_segments(leading_colon, &segments)
+         && let Some(type_args) = extract_angle_type_args(&last.arguments, false)
+         && type_args.len() == 1
+     {
+-        return Some(ReturnTypeSpec::HashSet);
++        return Some(ReturnTypeSpec::HashSet(classify_type(type_args[0], scope, skipped_unbounded_generic, is_const_fn).map(Box::new)));
+     }
+ 
+     if is_btreeset_type_segments(leading_colon, &segments)
+         && let Some(type_args) = extract_angle_type_args(&last.arguments, false)
+         && type_args.len() == 1
+     {
+-        return Some(ReturnTypeSpec::BTreeSet);
++        return Some(ReturnTypeSpec::BTreeSet(classify_type(type_args[0], scope, skipped_unbounded_generic, is_const_fn).map(Box::new)));
+     }
+ 
+     if is_cow_type_segments(leading_colon, &segments)
+@@ -496,6 +521,42 @@
+     try_default_fallback(full_ty, scope, skipped_unbounded_generic, is_const_fn)
+ }
+ 
++/// The entry of a map as a pair, or nothing where one half has no value.
++fn map_entry(
++    halves: &[&syn::Type],
++    scope: &FnGenericScope,
++    skipped_unbounded_generic: &mut bool,
++    is_const_fn: bool,
++) -> Option<Box<ReturnTypeSpec>> {
++    let halves: Option<Vec<ReturnTypeSpec>> =
++        halves.iter().map(|ty| classify_type(ty, scope, skipped_unbounded_generic, is_const_fn)).collect();
++    halves.map(|halves| Box::new(ReturnTypeSpec::Tuple(halves)))
++}
++
++/// The values one element of a returned `impl Iterator` can have.
++pub(super) fn iterator_item_values(
++    bound: &syn::TraitBound,
++    sig: &syn::Signature,
++    enclosing_generics: Option<&EnclosingGenericScope>,
++) -> Vec<String> {
++    let Some(syn::PathArguments::AngleBracketed(args)) = bound.path.segments.last().map(|segment| &segment.arguments) else {
++        return Vec::new();
++    };
++    let scope = FnGenericScope::build(sig, enclosing_generics);
++    if scope.depth_exceeded() || exceeds_return_type_depth(&sig.output, MAX_FN_VALUE_TYPE_DEPTH) {
++        return Vec::new();
++    }
++    let item = args.args.iter().find_map(|arg| match arg {
++        syn::GenericArgument::AssocType(assoc) if assoc.ident == "Item" => Some(&assoc.ty),
++        _ => None,
++    });
++    let Some(spec) = item.and_then(|ty| classify_type(ty, &scope, &mut false, false)) else {
++        return Vec::new();
++    };
++    let values = synthesize_candidates(&spec, MAX_FN_VALUE_CANDIDATES_PER_FN - 1, false).candidates;
++    values.into_iter().map(|value| value.replacement.label.into_owned()).collect()
++}
++
+ fn classify_cow_borrowed(
+     full_ty: &syn::Type,
+     ty: &syn::Type,
+@@ -644,16 +705,6 @@
+         None,
+         SkipMetricCategory::FnSignature
+     )]
+-    #[case::mut_ref(
+-        "pub fn f(x: &mut i32) -> &mut i32 { x }\n",
+-        None,
+-        SkipMetricCategory::FnSignature
+-    )]
+-    #[case::mut_str(
+-        "pub fn f(s: &mut str) -> &mut str { s }\n",
+-        None,
+-        SkipMetricCategory::FnSignature
+-    )]
+     #[case::const_ptr(
+         "pub fn f(x: &i32) -> *const i32 { x }\n",
+         None,
+@@ -670,16 +721,6 @@
+         Some("Default"),
+         SkipMetricCategory::FnSignature
+     )]
+-    #[case::debug_trait(
+-        "fn fmt(&self) -> () { () }\n",
+-        Some("Debug"),
+-        SkipMetricCategory::FnSignature
+-    )]
+-    #[case::display_trait(
+-        "fn fmt(&self) -> () { () }\n",
+-        Some("Display"),
+-        SkipMetricCategory::FnSignature
+-    )]
+     #[case::todo_stub(
+         "pub fn f() -> i32 { todo!() }\n",
+         None,
+@@ -732,12 +773,20 @@
+         assert_eq!(plan.skips, vec![SkipMetricCategory::FnTrivialBody]);
+     }
+ 
++    #[rstest]
++    #[case::fmt("fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.0) }\n", "::core::result::Result::Ok(())")]
++    #[case::mutable("fn f(&mut self) -> &mut bool { &mut self.0 }\n", "::std::boxed::Box::leak(::std::boxed::Box::new(true))")]
++    #[case::shared("fn f(&self) -> &bool { &self.0 }\n", "&*::std::boxed::Box::leak(::std::boxed::Box::new(true))")]
++    #[case::slice("fn f(&self) -> &[bool] { &self.0 }\n", "&[]")]
++    #[case::slice_of_one("fn f(&self) -> &[bool] { &self.0 }\n", "::std::vec::Vec::leak(::std::vec![true])")]
++    fn fn_value_reaches_through_references_and_into_fmt(#[case] code: &str, #[case] wanted: &str) {
++        let plan = plan_item_fn(code, Some("Display"));
++        assert!(plan.candidates.iter().any(|c| c.label == wanted), "{wanted}: {:?}", plan.candidates);
++    }
++
+     #[test]
+     fn fn_value_leaves_unhandled_return_types_without_skip_and_places_after_inner_attrs() {
+         for unhandled in [
+-            "pub fn f(b: &[u8]) -> &[u8] { b }\n",
+-            "pub fn f(p: &std::path::Path) -> &std::path::Path { p }\n",
+-            "pub fn f(a: [i32; 2]) -> [i32; 2] { a }\n",
+             "pub fn f(g: fn() -> i32) -> fn() -> i32 { g }\n",
+         ] {
+             let plan = plan_item_fn(unhandled, None);
+@@ -810,7 +859,15 @@
+     )]
+     #[case::hashmap_2(
+         "pub fn f(m: std::collections::HashMap<String, i32>) -> std::collections::HashMap<String, i32> { m }\n",
+-        &["::std::collections::HashMap::new()"]
++        &[
++            "::std::collections::HashMap::new()",
++            "::std::collections::HashMap::from([(::std::string::String::new(), 0)])",
++            "::std::collections::HashMap::from([(::std::string::String::new(), 1)])",
++            "::std::collections::HashMap::from([(::std::string::String::new(), -1)])",
++            "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), 0)])",
++            "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), 1)])",
++            "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), -1)])",
++        ]
+     )]
+     #[case::hashmap_3_custom_hasher_bounded(
+         "pub fn f<S: Default>(m: HashMap<String, i32, S>) -> HashMap<String, i32, S> { m }\n",
+@@ -818,11 +875,27 @@
+     )]
+     #[case::btreemap_2(
+         "pub fn f(m: alloc::collections::BTreeMap<i32, i32>) -> alloc::collections::BTreeMap<i32, i32> { m }\n",
+-        &["::std::collections::BTreeMap::new()"]
++        &[
++            "::std::collections::BTreeMap::new()",
++            "::std::collections::BTreeMap::from([(0, 0)])",
++            "::std::collections::BTreeMap::from([(0, 1)])",
++            "::std::collections::BTreeMap::from([(0, -1)])",
++            "::std::collections::BTreeMap::from([(1, 0)])",
++            "::std::collections::BTreeMap::from([(1, 1)])",
++            "::std::collections::BTreeMap::from([(1, -1)])",
++            "::std::collections::BTreeMap::from([(-1, 0)])",
++            "::std::collections::BTreeMap::from([(-1, 1)])",
++            "::std::collections::BTreeMap::from([(-1, -1)])",
++        ]
+     )]
+     #[case::hashset_1(
+         "pub fn f(s: HashSet<i32>) -> HashSet<i32> { s }\n",
+-        &["::std::collections::HashSet::new()"]
++        &[
++            "::std::collections::HashSet::new()",
++            "::std::collections::HashSet::from([0])",
++            "::std::collections::HashSet::from([1])",
++            "::std::collections::HashSet::from([-1])",
++        ]
+     )]
+     #[case::hashset_2_custom_hasher_bounded(
+         "pub fn f<S: Default>(s: HashSet<i32, S>) -> HashSet<i32, S> { s }\n",
+@@ -830,7 +903,12 @@
+     )]
+     #[case::btreeset_1(
+         "pub fn f(s: BTreeSet<i32>) -> BTreeSet<i32> { s }\n",
+-        &["::std::collections::BTreeSet::new()"]
++        &[
++            "::std::collections::BTreeSet::new()",
++            "::std::collections::BTreeSet::from([0])",
++            "::std::collections::BTreeSet::from([1])",
++            "::std::collections::BTreeSet::from([-1])",
++        ]
+     )]
+     #[case::pathbuf(
+         "pub fn f(p: &str) -> std::path::PathBuf { PathBuf::from(p) }\n",
+@@ -898,7 +976,7 @@
+     }
+ 
+     #[test]
+-    fn fn_value_recursive_caps_depth_128_and_candidates_12() {
++    fn fn_value_recursive_caps_depth_128_and_no_number_of_candidates() {
+         use turtles_model::WorkspaceRelPath;
+ 
+         use crate::SourceFile;
+@@ -906,7 +984,6 @@
+         use crate::schemata::{RewriteConfig, plan_file_mutations};
+ 
+         assert_eq!(MAX_FN_VALUE_TYPE_DEPTH, 128);
+-        assert_eq!(MAX_FN_VALUE_CANDIDATES_PER_FN, 12);
+ 
+         let plan_via_worker = |code: &str| {
+             let source = SourceFile::from_text(
+@@ -919,13 +996,13 @@
+             plan_file_mutations(&source, &cfg, &mut next_id).unwrap()
+         };
+ 
+-        // Wide tuple (3^12 would explode without incremental cap) stops at exactly 12 candidates.
+-        let wide_tuple = "pub fn wide(x: i32) -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) { (x, x, x, x, x, x, x, x, x, x, x, x) }\n";
++        // A tuple comes in every combination of its values.
++        let wide_tuple = "pub fn wide(x: i32) -> (i32, i32, i32, i32) { (x, x, x, x) }\n";
+         let wide_plan = plan_item_fn(wide_tuple, None);
+-        assert_eq!(wide_plan.candidates.len(), MAX_FN_VALUE_CANDIDATES_PER_FN);
++        assert_eq!(wide_plan.candidates.len(), 81);
+         assert!(wide_plan.skips.is_empty());
+ 
+-        // Depth 128: Option<...128...<bool>...> is allowed and capped at 12 candidates.
++        // Depth 128: Option<...128...<bool>...> is allowed, with a `None` for each depth and both values.
+         let depth_128_ty = format!(
+             "{}bool{}",
+             "Option<".repeat(MAX_FN_VALUE_TYPE_DEPTH),
+@@ -938,8 +1015,8 @@
+             .iter()
+             .filter(|s| s.operator == OperatorKind::FnValue)
+             .count();
+-        // `None` trivial body suppresses 1 of the 12 candidates -> 11 remaining + 1 FnTrivialBody.
+-        assert_eq!(fn_sites_128, MAX_FN_VALUE_CANDIDATES_PER_FN - 1);
++        // The `None` body suppresses one of the 130.
++        assert_eq!(fn_sites_128, 129);
+         assert_eq!(plan_128.skip_breakdown().fn_trivial_body, 1);
+         assert_eq!(plan_128.skip_breakdown().fn_signature, 0);
+ 
+@@ -971,7 +1048,7 @@
+     fn fn_value_recursive_trivial_body_dedup_and_inner_exclusions() {
+         // Inner excluded types keep safe outer empty/None variant.
+         let opt_mut = plan_item_fn(
+-            "pub fn f(x: &mut i32) -> Option<&mut i32> { Some(x) }\n",
++            "pub fn f(x: *mut i32) -> Option<*mut i32> { Some(x) }\n",
+             None,
+         );
+         assert_eq!(
+@@ -984,7 +1061,7 @@
+         );
+         assert!(opt_mut.skips.is_empty());
+ 
+-        let vec_mut = plan_item_fn("pub fn f(x: &mut i32) -> Vec<&mut i32> { vec![x] }\n", None);
++        let vec_mut = plan_item_fn("pub fn f(x: *mut i32) -> Vec<*mut i32> { vec![x] }\n", None);
+         assert_eq!(
+             vec_mut
+                 .candidates
+@@ -995,11 +1072,11 @@
+         );
+         assert!(vec_mut.skips.is_empty());
+ 
+-        // Result<&mut T, E> and tuples with unconstructible elements emit 0 candidates (no Default fallback).
++        // Result<*mut T, E> and tuples with unconstructible elements emit 0 candidates (no Default fallback).
+         for zero_cand in [
+-            "pub fn f(x: &mut i32) -> Result<&mut i32, ()> { Ok(x) }\n",
+-            "pub fn f(x: &mut i32) -> (i32, &mut i32) { (1, x) }\n",
+-            "pub fn f(x: &mut i32) -> (i32, Result<&mut i32, ()>) { (1, Ok(x)) }\n",
++            "pub fn f(x: *mut i32) -> Result<*mut i32, ()> { Ok(x) }\n",
++            "pub fn f(x: *mut i32) -> (i32, *mut i32) { (1, x) }\n",
++            "pub fn f(x: *mut i32) -> (i32, Result<*mut i32, ()>) { (1, Ok(x)) }\n",
+         ] {
+             let plan = plan_item_fn(zero_cand, None);
+             assert!(
+@@ -1045,14 +1122,39 @@
+             ),
+             (
+                 "pub fn f() -> HashMap<String, i32> { HashMap::new() }\n",
+-                &[],
++                &[
++                    "::std::collections::HashMap::from([(::std::string::String::new(), 0)])",
++                    "::std::collections::HashMap::from([(::std::string::String::new(), 1)])",
++                    "::std::collections::HashMap::from([(::std::string::String::new(), -1)])",
++                    "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), 0)])",
++                    "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), 1)])",
++                    "::std::collections::HashMap::from([(::std::string::String::from(\"xyzzy\"), -1)])",
++                ],
+             ),
+             (
+                 "pub fn f() -> BTreeMap<i32, i32> { BTreeMap::new() }\n",
+-                &[],
++                &[
++                    "::std::collections::BTreeMap::from([(0, 0)])",
++                    "::std::collections::BTreeMap::from([(0, 1)])",
++                    "::std::collections::BTreeMap::from([(0, -1)])",
++                    "::std::collections::BTreeMap::from([(1, 0)])",
++                    "::std::collections::BTreeMap::from([(1, 1)])",
++                    "::std::collections::BTreeMap::from([(1, -1)])",
++                    "::std::collections::BTreeMap::from([(-1, 0)])",
++                    "::std::collections::BTreeMap::from([(-1, 1)])",
++                    "::std::collections::BTreeMap::from([(-1, -1)])",
++                ],
+             ),
+-            ("pub fn f() -> HashSet<i32> { HashSet::new() }\n", &[]),
+-            ("pub fn f() -> BTreeSet<i32> { BTreeSet::new() }\n", &[]),
++            ("pub fn f() -> HashSet<i32> { HashSet::new() }\n", &[
++                "::std::collections::HashSet::from([0])",
++                "::std::collections::HashSet::from([1])",
++                "::std::collections::HashSet::from([-1])",
++            ]),
++            ("pub fn f() -> BTreeSet<i32> { BTreeSet::new() }\n", &[
++                "::std::collections::BTreeSet::from([0])",
++                "::std::collections::BTreeSet::from([1])",
++                "::std::collections::BTreeSet::from([-1])",
++            ]),
+             (
+                 "pub fn f() -> PathBuf { PathBuf::new() }\n",
+                 &["::std::path::PathBuf::from(\"xyzzy\")"],
+@@ -1153,22 +1255,22 @@
+     #[case::hashmap_unbounded_kv_keeps_new(
+         "pub fn f<K, V>(m: HashMap<K, V>) -> HashMap<K, V> { m }\n",
+         &["::std::collections::HashMap::new()"],
+-        &[]
++        &[SkipMetricCategory::FnSignature]
+     )]
+     #[case::btreemap_unbounded_kv_keeps_new(
+         "pub fn f<K, V>(m: BTreeMap<K, V>) -> BTreeMap<K, V> { m }\n",
+         &["::std::collections::BTreeMap::new()"],
+-        &[]
++        &[SkipMetricCategory::FnSignature]
+     )]
+     #[case::hashset_unbounded_t_keeps_new(
+         "pub fn f<T>(s: HashSet<T>) -> HashSet<T> { s }\n",
+         &["::std::collections::HashSet::new()"],
+-        &[]
++        &[SkipMetricCategory::FnSignature]
+     )]
+     #[case::btreeset_unbounded_t_keeps_new(
+         "pub fn f<T>(s: BTreeSet<T>) -> BTreeSet<T> { s }\n",
+         &["::std::collections::BTreeSet::new()"],
+-        &[]
++        &[SkipMetricCategory::FnSignature]
+     )]
+     #[case::result_concrete_ok_unbounded_err(
+         "pub fn f<E>(x: i32) -> Result<i32, E> { Ok(x + 1) }\n",
+@@ -1314,7 +1416,7 @@
+     }
+ 
+     #[test]
+-    fn fn_value_tuple_default_cap_records_skip_and_preserves_trivial_and_generic_skips() {
++    fn fn_value_tuple_with_defaults_comes_in_every_combination() {
+         let mixed = plan_item_fn(
+             "pub fn f(b: bool, x: u8, v: MyStruct) -> (bool, u8, MyStruct) { (!b, x + 1, v) }\n",
+             None,
+@@ -1322,23 +1424,22 @@
+         let mixed_labels: Vec<&str> = mixed.candidates.iter().map(|c| c.label.as_ref()).collect();
+         assert_eq!(
+             mixed_labels,
+-            vec!["(true, 0, ::core::default::Default::default())"]
++            vec![
++                "(true, 0, ::core::default::Default::default())",
++                "(true, 1, ::core::default::Default::default())",
++                "(false, 0, ::core::default::Default::default())",
++                "(false, 1, ::core::default::Default::default())",
++            ]
+         );
+-        assert_eq!(mixed.skips, vec![SkipMetricCategory::FnTupleCartesianCap]);
++        assert!(mixed.skips.is_empty());
+ 
+-        // Trivial body matching the canonical fallback candidate records both FnTupleCartesianCap and FnTrivialBody.
++        // A body that is one of the combinations takes only that one away.
+         let trivial_mixed = plan_item_fn(
+             "pub fn f() -> (i32, MyType) { (0, MyType::default()) }\n",
+             None,
+         );
+-        assert!(trivial_mixed.candidates.is_empty());
+-        assert_eq!(
+-            trivial_mixed.skips,
+-            vec![
+-                SkipMetricCategory::FnTupleCartesianCap,
+-                SkipMetricCategory::FnTrivialBody,
+-            ]
+-        );
++        assert_eq!(trivial_mixed.candidates.len(), 2);
++        assert_eq!(trivial_mixed.skips, vec![SkipMetricCategory::FnTrivialBody]);
+ 
+         // Single-combination fallback tuple emits 1 candidate without FnTupleCartesianCap.
+         let single_fallback = plan_item_fn(
+@@ -1356,7 +1457,7 @@
+         );
+         assert!(single_fallback.skips.is_empty());
+ 
+-        // Tuple containing Option<MyStruct> preserves concrete None variants plus 1 capped fallback.
++        // A tuple holding an Option<MyStruct>: the concrete ones first.
+         let opt_tuple = plan_item_fn(
+             "pub fn f(v: MyStruct, x: i32) -> (Option<MyStruct>, i32) { (Some(v), x + 1) }\n",
+             None,
+@@ -1373,12 +1474,11 @@
+                 "(::core::option::Option::None, 1)",
+                 "(::core::option::Option::None, -1)",
+                 "(::core::option::Option::Some(::core::default::Default::default()), 0)",
++                "(::core::option::Option::Some(::core::default::Default::default()), 1)",
++                "(::core::option::Option::Some(::core::default::Default::default()), -1)",
+             ]
+         );
+-        assert_eq!(
+-            opt_tuple.skips,
+-            vec![SkipMetricCategory::FnTupleCartesianCap]
+-        );
++        assert!(opt_tuple.skips.is_empty());
+     }
+ 
+     #[test]
+--- a/crates/turtles-rewrite/src/schemata/fn_value_trivial.rs
++++ b/crates/turtles-rewrite/src/schemata/fn_value_trivial.rs
+@@ -123,28 +123,28 @@
+         ReturnTypeSpec::Option(inner) => match_trivial_option(inner.as_deref(), expr, depth),
+         ReturnTypeSpec::Result(inner) => match_trivial_result(inner.as_deref(), expr, depth),
+         ReturnTypeSpec::Vec(inner) => match_trivial_vec(inner.as_deref(), expr, depth),
+-        ReturnTypeSpec::HashMap => {
++        ReturnTypeSpec::HashMap(_) => {
+             if is_zero_arg_assoc_call(expr, "new", is_hashmap_type_segments) {
+                 Some("::std::collections::HashMap::new()".to_owned())
+             } else {
+                 None
+             }
+         }
+-        ReturnTypeSpec::BTreeMap => {
++        ReturnTypeSpec::BTreeMap(_) => {
+             if is_zero_arg_assoc_call(expr, "new", is_btreemap_type_segments) {
+                 Some("::std::collections::BTreeMap::new()".to_owned())
+             } else {
+                 None
+             }
+         }
+-        ReturnTypeSpec::HashSet => {
++        ReturnTypeSpec::HashSet(_) => {
+             if is_zero_arg_assoc_call(expr, "new", is_hashset_type_segments) {
+                 Some("::std::collections::HashSet::new()".to_owned())
+             } else {
+                 None
+             }
+         }
+-        ReturnTypeSpec::BTreeSet => {
++        ReturnTypeSpec::BTreeSet(_) => {
+             if is_zero_arg_assoc_call(expr, "new", is_btreeset_type_segments) {
+                 Some("::std::collections::BTreeSet::new()".to_owned())
+             } else {
+@@ -155,6 +155,15 @@
+         ReturnTypeSpec::OsString => match_trivial_osstring(expr).map(str::to_owned),
+         ReturnTypeSpec::Cow(kind) => match_trivial_cow(kind, expr, depth),
+         ReturnTypeSpec::Tuple(elem_specs) => match_trivial_tuple(elem_specs, expr, depth),
++        ReturnTypeSpec::SharedSlice(_) => match expr {
++            syn::Expr::Reference(syn::ExprReference { expr: inner, .. })
++                if matches!(&**inner, syn::Expr::Array(array) if array.elems.is_empty()) =>
++            {
++                Some("&[]".to_owned())
++            }
++            _ => None,
++        },
++        ReturnTypeSpec::Shared(_) | ReturnTypeSpec::Mutable(_) | ReturnTypeSpec::Array(..) => None,
+         ReturnTypeSpec::DefaultFallback => {
+             if is_default_call(expr) {
+                 Some("::core::default::Default::default()".to_owned())
+--- a/crates/turtles-rewrite/src/schemata/fn_value_tuple.rs
++++ b/crates/turtles-rewrite/src/schemata/fn_value_tuple.rs
+@@ -9,7 +9,7 @@
+ use crate::operators::OperatorReplacement;
+ 
+ /// Maximum number of `Default::default()`-bearing replacement combinations emitted per tuple.
+-pub const MAX_FN_VALUE_TUPLE_DEFAULT_CANDIDATES: usize = 1;
++pub const MAX_FN_VALUE_TUPLE_DEFAULT_CANDIDATES: usize = super::fn_value::MAX_FN_VALUE_CANDIDATES_PER_FN;
+ 
+ #[derive(Debug, Clone)]
+ pub(super) struct SynthesizedCandidate {
+@@ -104,31 +104,41 @@
+         ReturnTypeSpec::SharedStr => {
+             CandidateSynthesisResult::concrete_ops(&["\"\"", "\"xyzzy\""], limit)
+         }
+-        ReturnTypeSpec::HashMap => {
++        ReturnTypeSpec::HashMap(inner) => {
+             if const_safe {
+                 CandidateSynthesisResult::empty()
+             } else {
+-                CandidateSynthesisResult::concrete_ops(
+-                    &["::std::collections::HashMap::new()"],
+-                    limit,
+-                )
++                synthesize_prefixed_container("::std::collections::HashMap::new()", inner.as_deref(), limit, depth, false, |label| {
++                    format!("::std::collections::HashMap::from([{label}])")
++                })
+             }
+         }
+-        ReturnTypeSpec::BTreeMap => {
+-            CandidateSynthesisResult::concrete_ops(&["::std::collections::BTreeMap::new()"], limit)
++        ReturnTypeSpec::BTreeMap(inner) => {
++            if const_safe {
++                CandidateSynthesisResult::concrete_ops(&["::std::collections::BTreeMap::new()"], limit)
++            } else {
++                synthesize_prefixed_container("::std::collections::BTreeMap::new()", inner.as_deref(), limit, depth, false, |label| {
++                    format!("::std::collections::BTreeMap::from([{label}])")
++                })
++            }
+         }
+-        ReturnTypeSpec::HashSet => {
++        ReturnTypeSpec::HashSet(inner) => {
+             if const_safe {
+                 CandidateSynthesisResult::empty()
+             } else {
+-                CandidateSynthesisResult::concrete_ops(
+-                    &["::std::collections::HashSet::new()"],
+-                    limit,
+-                )
++                synthesize_prefixed_container("::std::collections::HashSet::new()", inner.as_deref(), limit, depth, false, |label| {
++                    format!("::std::collections::HashSet::from([{label}])")
++                })
+             }
+         }
+-        ReturnTypeSpec::BTreeSet => {
+-            CandidateSynthesisResult::concrete_ops(&["::std::collections::BTreeSet::new()"], limit)
++        ReturnTypeSpec::BTreeSet(inner) => {
++            if const_safe {
++                CandidateSynthesisResult::concrete_ops(&["::std::collections::BTreeSet::new()"], limit)
++            } else {
++                synthesize_prefixed_container("::std::collections::BTreeSet::new()", inner.as_deref(), limit, depth, false, |label| {
++                    format!("::std::collections::BTreeSet::from([{label}])")
++                })
++            }
+         }
+         ReturnTypeSpec::PathBuf => {
+             // PathBuf::new() became const only in Rust 1.91 (above MSRV 1.89).
+@@ -171,6 +181,33 @@
+                 }
+             }
+         }
++        ReturnTypeSpec::SharedSlice(inner) => synthesize_prefixed_container(
++            "&[]",
++            inner.as_deref().filter(|_| !const_safe),
++            limit,
++            depth,
++            const_safe,
++            |label| format!("::std::vec::Vec::leak(::std::vec![{label}])"),
++        ),
++        ReturnTypeSpec::Array(inner, len) => {
++            let inner_res = synthesize_candidates_with_depth(inner, limit, depth + 1, const_safe);
++            let candidates = inner_res.candidates.into_iter().map(|child| {
++                let label = &child.replacement.label;
++                let expr = if const_safe { format!("[{label}; {len}]") } else { format!("::core::array::from_fn(|_| {label})") };
++                SynthesizedCandidate::wrapped(expr, child.uses_default_fallback)
++            });
++            CandidateSynthesisResult { candidates: candidates.collect(), tuple_cartesian_capped: inner_res.tuple_cartesian_capped }
++        }
++        ReturnTypeSpec::Shared(_) | ReturnTypeSpec::Mutable(_) if const_safe => CandidateSynthesisResult::empty(),
++        ReturnTypeSpec::Shared(inner) | ReturnTypeSpec::Mutable(inner) => {
++            let again = if matches!(spec, ReturnTypeSpec::Shared(_)) { "&*" } else { "" };
++            let inner_res = synthesize_candidates_with_depth(inner, limit, depth + 1, const_safe);
++            let candidates = inner_res.candidates.into_iter().map(|child| {
++                let expr = format!("{again}::std::boxed::Box::leak(::std::boxed::Box::new({}))", child.replacement.label);
++                SynthesizedCandidate::wrapped(expr, child.uses_default_fallback)
++            });
++            CandidateSynthesisResult { candidates: candidates.collect(), tuple_cartesian_capped: inner_res.tuple_cartesian_capped }
++        }
+         ReturnTypeSpec::Option(inner) => synthesize_prefixed_container(
+             "::core::option::Option::None",
+             inner.as_deref(),
+@@ -278,7 +315,7 @@
+     const_safe: bool,
+     wrap_label: impl Fn(&str) -> String,
+ ) -> CandidateSynthesisResult {
+-    let mut candidates = Vec::with_capacity(limit);
++    let mut candidates = Vec::new();
+     candidates.push(SynthesizedCandidate::concrete_op(base_label));
+     let remaining = limit.saturating_sub(1);
+     let mut tuple_cartesian_capped = false;
+@@ -305,7 +342,6 @@
+ struct ElemCandidateGroup {
+     all: Vec<SynthesizedCandidate>,
+     concrete: Vec<SynthesizedCandidate>,
+-    first_fallback: Option<String>,
+ }
+ 
+ fn synthesize_tuple_candidates(
+@@ -347,12 +383,9 @@
+         nested_capped |= res.tuple_cartesian_capped;
+ 
+         let mut concrete = Vec::with_capacity(res.candidates.len());
+-        let mut first_fallback: Option<String> = None;
+         for cand in &res.candidates {
+             if cand.uses_default_fallback {
+-                if first_fallback.is_none() {
+-                    first_fallback = Some(cand.replacement.label.as_ref().to_owned());
+-                }
++                any_fallback = true;
+             } else {
+                 concrete.push(cand.clone());
+             }
+@@ -360,16 +393,13 @@
+ 
+         total_product = total_product.and_then(|acc| acc.checked_mul(res.candidates.len()));
+         concrete_product = concrete_product.and_then(|acc| acc.checked_mul(concrete.len()));
+-        any_fallback |= first_fallback.is_some();
+-
+         elem_groups.push(ElemCandidateGroup {
+             all: res.candidates,
+             concrete,
+-            first_fallback,
+         });
+     }
+ 
+-    let mut candidates = Vec::with_capacity(limit);
++    let mut candidates = Vec::new();
+ 
+     // Emit pure-concrete tuple combinations first via incremental bounded Cartesian product.
+     if concrete_product != Some(0) {
+@@ -410,10 +440,27 @@
+         .min(MAX_FN_VALUE_TUPLE_DEFAULT_CANDIDATES);
+     let mut emitted_fallback = 0usize;
+     if fallback_combinations > 0 && fallback_budget > 0 {
+-        let canonical = build_canonical_fallback_tuple(&elem_groups);
+-        let expr = format!("({})", canonical.join(", "));
+-        candidates.push(SynthesizedCandidate::wrapped(expr, true));
+-        emitted_fallback = 1;
++        let mut picks = vec![0usize; elem_groups.len()];
++        'combinations: while emitted_fallback < fallback_budget {
++            let chosen: Vec<&SynthesizedCandidate> = elem_groups.iter().zip(&picks).map(|(group, &pick)| &group.all[pick]).collect();
++            if chosen.iter().any(|cand| cand.uses_default_fallback) {
++                let parts: Vec<&str> = chosen.iter().map(|cand| cand.replacement.label.as_ref()).collect();
++                candidates.push(SynthesizedCandidate::wrapped(format!("({})", parts.join(", ")), true));
++                emitted_fallback += 1;
++            }
++            let mut place = elem_groups.len();
++            loop {
++                if place == 0 {
++                    break 'combinations;
++                }
++                place -= 1;
++                picks[place] += 1;
++                if picks[place] < elem_groups[place].all.len() {
++                    break;
++                }
++                picks[place] = 0;
++            }
++        }
+     }
+ 
+     let tuple_cartesian_capped = nested_capped || fallback_combinations > emitted_fallback;
+@@ -423,31 +470,13 @@
+     }
+ }
+ 
+-fn build_canonical_fallback_tuple(elem_groups: &[ElemCandidateGroup]) -> Vec<String> {
+-    let mut parts: Vec<String> = elem_groups
+-        .iter()
+-        .map(|g| g.all[0].replacement.label.as_ref().to_owned())
+-        .collect();
+-    let already_uses_fallback = elem_groups.iter().any(|g| g.all[0].uses_default_fallback);
+-    if !already_uses_fallback
+-        && let Some((idx, fallback_label)) = elem_groups
+-            .iter()
+-            .enumerate()
+-            .rev()
+-            .find_map(|(idx, g)| g.first_fallback.as_deref().map(|label| (idx, label)))
+-    {
+-        parts[idx] = fallback_label.to_owned();
+-    }
+-    parts
+-}
+-
+ #[cfg(test)]
+ #[cfg_attr(coverage_nightly, coverage(off))]
+ mod tests {
+-    use super::{MAX_FN_VALUE_TUPLE_DEFAULT_CANDIDATES, synthesize_candidates};
+-    use crate::schemata::fn_value::{
+-        CowKind, MAX_FN_VALUE_CANDIDATES_PER_FN, MAX_FN_VALUE_TYPE_DEPTH, ReturnTypeSpec,
+-    };
++    use super::synthesize_candidates;
++    use crate::schemata::fn_value::{CowKind, MAX_FN_VALUE_TYPE_DEPTH, ReturnTypeSpec};
++
++    const LIMIT: usize = 12;
+ 
+     fn labels(spec: &ReturnTypeSpec, limit: usize) -> (Vec<String>, bool) {
+         let res = synthesize_candidates(spec, limit, false);
+@@ -473,45 +502,49 @@
+ 
+     #[test]
+     fn pure_concrete_tuples_are_uncapped_by_default_fallback_rule() {
+-        assert_eq!(MAX_FN_VALUE_TUPLE_DEFAULT_CANDIDATES, 1);
+-
+         let triple_i32 = ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::SignedInt,
+         ]);
+-        let (cands, capped) = labels(&triple_i32, MAX_FN_VALUE_CANDIDATES_PER_FN);
+-        assert_eq!(cands.len(), MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&triple_i32, LIMIT);
++        assert_eq!(cands.len(), LIMIT);
+         assert!(!capped);
+ 
+         let empty_tuple = ReturnTypeSpec::Tuple(vec![]);
+-        let (empty_cands, empty_capped) = labels(&empty_tuple, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (empty_cands, empty_capped) = labels(&empty_tuple, LIMIT);
+         assert_eq!(empty_cands, vec!["()"]);
+         assert!(!empty_capped);
+     }
+ 
+     #[test]
+-    fn mixed_default_fallback_tuples_cap_to_single_canonical_combination() {
++    fn mixed_default_fallback_tuples_come_in_every_combination() {
+         let bool_u8_nd = ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::Bool,
+             ReturnTypeSpec::UnsignedInt,
+             ReturnTypeSpec::DefaultFallback,
+         ]);
+-        let (cands, capped) = labels(&bool_u8_nd, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&bool_u8_nd, LIMIT);
+         assert_eq!(
+             cands,
+-            vec!["(true, 0, ::core::default::Default::default())"]
++            vec![
++                "(true, 0, ::core::default::Default::default())",
++                "(true, 1, ::core::default::Default::default())",
++                "(false, 0, ::core::default::Default::default())",
++                "(false, 1, ::core::default::Default::default())",
++            ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         let i32_i32_nd = ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::DefaultFallback,
+         ]);
+-        let (cands, capped) = labels(&i32_i32_nd, MAX_FN_VALUE_CANDIDATES_PER_FN);
+-        assert_eq!(cands, vec!["(0, 0, ::core::default::Default::default())"]);
+-        assert!(capped);
++        let (cands, capped) = labels(&i32_i32_nd, LIMIT);
++        assert_eq!(cands.len(), 9);
++        assert!(cands.contains(&"(-1, 1, ::core::default::Default::default())".to_owned()));
++        assert!(!capped);
+     }
+ 
+     #[test]
+@@ -520,7 +553,7 @@
+             ReturnTypeSpec::DefaultFallback,
+             ReturnTypeSpec::DefaultFallback,
+         ]);
+-        let (cands, capped) = labels(&two_nd, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&two_nd, LIMIT);
+         assert_eq!(
+             cands,
+             vec!["(::core::default::Default::default(), ::core::default::Default::default())"]
+@@ -528,18 +561,18 @@
+         assert!(!capped);
+ 
+         let one_nd = ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::DefaultFallback]);
+-        let (cands, capped) = labels(&one_nd, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&one_nd, LIMIT);
+         assert_eq!(cands, vec!["(::core::default::Default::default(),)"]);
+         assert!(!capped);
+     }
+ 
+     #[test]
+-    fn option_fallback_inside_tuple_preserves_concrete_none_variants_and_caps_some_default() {
++    fn option_fallback_inside_tuple_puts_the_concrete_ones_first() {
+         let spec = ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::Option(Some(Box::new(ReturnTypeSpec::DefaultFallback))),
+             ReturnTypeSpec::SignedInt,
+         ]);
+-        let (cands, capped) = labels(&spec, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&spec, LIMIT);
+         assert_eq!(
+             cands,
+             vec![
+@@ -547,9 +580,11 @@
+                 "(::core::option::Option::None, 1)",
+                 "(::core::option::Option::None, -1)",
+                 "(::core::option::Option::Some(::core::default::Default::default()), 0)",
++                "(::core::option::Option::Some(::core::default::Default::default()), 1)",
++                "(::core::option::Option::Some(::core::default::Default::default()), -1)",
+             ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         // When concrete candidates fill the entire limit, fallback gets 0 slots and still reports capped.
+         let full_concrete_plus_opt = ReturnTypeSpec::Tuple(vec![
+@@ -559,8 +594,8 @@
+             ReturnTypeSpec::Option(Some(Box::new(ReturnTypeSpec::DefaultFallback))),
+         ]);
+         let (cands_full, capped_full) =
+-            labels(&full_concrete_plus_opt, MAX_FN_VALUE_CANDIDATES_PER_FN);
+-        assert_eq!(cands_full.len(), MAX_FN_VALUE_CANDIDATES_PER_FN);
++            labels(&full_concrete_plus_opt, LIMIT);
++        assert_eq!(cands_full.len(), LIMIT);
+         assert!(
+             cands_full
+                 .iter()
+@@ -575,67 +610,85 @@
+             || ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::Bool, ReturnTypeSpec::DefaultFallback]);
+ 
+         let opt_tuple = ReturnTypeSpec::Option(Some(Box::new(bool_nd())));
+-        let (cands, capped) = labels(&opt_tuple, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&opt_tuple, LIMIT);
+         assert_eq!(
+             cands,
+             vec![
+                 "::core::option::Option::None",
+                 "::core::option::Option::Some((true, ::core::default::Default::default()))",
++                "::core::option::Option::Some((false, ::core::default::Default::default()))",
+             ]
+         );
+-        assert!(capped);
++        assert!(!capped);
++        // A limit reached inside is told outside.
++        let wider = ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::Bool, ReturnTypeSpec::Bool, ReturnTypeSpec::DefaultFallback]);
++        assert!(labels(&ReturnTypeSpec::Option(Some(Box::new(wider))), 3).1);
+ 
+         let res_tuple = ReturnTypeSpec::Result(Some(Box::new(ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::DefaultFallback,
+         ]))));
+-        let (cands, capped) = labels(&res_tuple, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&res_tuple, LIMIT);
+         assert_eq!(
+             cands,
+-            vec!["::core::result::Result::Ok((0, ::core::default::Default::default()))"]
++            vec![
++                "::core::result::Result::Ok((0, ::core::default::Default::default()))",
++                "::core::result::Result::Ok((1, ::core::default::Default::default()))",
++                "::core::result::Result::Ok((-1, ::core::default::Default::default()))",
++            ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         let vec_tuple = ReturnTypeSpec::Vec(Some(Box::new(bool_nd())));
+-        let (cands, capped) = labels(&vec_tuple, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&vec_tuple, LIMIT);
+         assert_eq!(
+             cands,
+             vec![
+                 "::std::vec::Vec::new()",
+                 "::std::vec![(true, ::core::default::Default::default())]",
++                "::std::vec![(false, ::core::default::Default::default())]",
+             ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         let cow_slice_tuple = ReturnTypeSpec::Cow(CowKind::Slice(Some(Box::new(bool_nd()))));
+-        let (cands, capped) = labels(&cow_slice_tuple, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&cow_slice_tuple, LIMIT);
+         assert_eq!(
+             cands,
+             vec![
+                 "::std::borrow::Cow::Borrowed(&[])",
+                 "::std::borrow::Cow::Owned(::std::vec![(true, ::core::default::Default::default())])",
++                "::std::borrow::Cow::Owned(::std::vec![(false, ::core::default::Default::default())])",
+             ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         let nested = ReturnTypeSpec::Tuple(vec![
+             ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::Bool, ReturnTypeSpec::UnsignedInt]),
+             ReturnTypeSpec::DefaultFallback,
+         ]);
+-        let (cands, capped) = labels(&nested, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&nested, LIMIT);
+         assert_eq!(
+             cands,
+-            vec!["((true, 0), ::core::default::Default::default())"]
++            vec![
++                "((true, 0), ::core::default::Default::default())",
++                "((true, 1), ::core::default::Default::default())",
++                "((false, 0), ::core::default::Default::default())",
++                "((false, 1), ::core::default::Default::default())",
++            ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+ 
+         let single_wrap_capped = ReturnTypeSpec::Tuple(vec![bool_nd()]);
+-        let (cands, capped) = labels(&single_wrap_capped, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (cands, capped) = labels(&single_wrap_capped, LIMIT);
+         assert_eq!(
+             cands,
+-            vec!["((true, ::core::default::Default::default()),)"]
++            vec![
++                "((true, ::core::default::Default::default()),)",
++                "((false, ::core::default::Default::default()),)",
++            ]
+         );
+-        assert!(capped);
++        assert!(!capped);
+     }
+ 
+     #[test]
+@@ -649,7 +702,7 @@
+             ReturnTypeSpec::SignedInt,
+             ReturnTypeSpec::Result(None),
+         ]);
+-        let (empty_cands, empty_capped) = labels(&unconstructible, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (empty_cands, empty_capped) = labels(&unconstructible, LIMIT);
+         assert!(empty_cands.is_empty());
+         assert!(!empty_capped);
+ 
+@@ -658,7 +711,7 @@
+         for _ in 0..=MAX_FN_VALUE_TYPE_DEPTH {
+             deep = ReturnTypeSpec::Result(Some(Box::new(deep)));
+         }
+-        let (deep_cands, deep_capped) = labels(&deep, MAX_FN_VALUE_CANDIDATES_PER_FN);
++        let (deep_cands, deep_capped) = labels(&deep, LIMIT);
+         assert!(deep_cands.is_empty());
+         assert!(!deep_capped);
+ 
+@@ -668,14 +721,14 @@
+             ReturnTypeSpec::DefaultFallback,
+         ))));
+         let (wide_cands, wide_capped) =
+-            labels(&ReturnTypeSpec::Tuple(wide), MAX_FN_VALUE_CANDIDATES_PER_FN);
+-        assert_eq!(wide_cands.len(), MAX_FN_VALUE_CANDIDATES_PER_FN);
++            labels(&ReturnTypeSpec::Tuple(wide), LIMIT);
++        assert_eq!(wide_cands.len(), LIMIT);
+         assert!(wide_capped);
+     }
+ 
+     #[test]
+     fn const_safe_synthesis_restricts_to_msrv_189_const_evaluable_literals() {
+-        let limit = MAX_FN_VALUE_CANDIDATES_PER_FN;
++        let limit = LIMIT;
+ 
+         // Const-safe scalar and container constructors.
+         assert_eq!(
+@@ -715,11 +768,11 @@
+             vec!["::std::vec::Vec::new()"]
+         );
+         assert_eq!(
+-            const_safe_labels(&ReturnTypeSpec::BTreeMap, limit).0,
++            const_safe_labels(&ReturnTypeSpec::BTreeMap(None), limit).0,
+             vec!["::std::collections::BTreeMap::new()"]
+         );
+         assert_eq!(
+-            const_safe_labels(&ReturnTypeSpec::BTreeSet, limit).0,
++            const_safe_labels(&ReturnTypeSpec::BTreeSet(None), limit).0,
+             vec!["::std::collections::BTreeSet::new()"]
+         );
+         assert_eq!(
+@@ -741,14 +794,14 @@
+         // Forbidden non-const / post-1.89 types emit zero candidates.
+         for forbidden in [
+             ReturnTypeSpec::DefaultFallback,
+-            ReturnTypeSpec::HashMap,
+-            ReturnTypeSpec::HashSet,
++            ReturnTypeSpec::HashMap(None),
++            ReturnTypeSpec::HashSet(None),
+             ReturnTypeSpec::PathBuf,
+             ReturnTypeSpec::OsString,
+             ReturnTypeSpec::Cow(CowKind::Path),
+             ReturnTypeSpec::Cow(CowKind::OsStr),
+             ReturnTypeSpec::Result(Some(Box::new(ReturnTypeSpec::PathBuf))),
+-            ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::SignedInt, ReturnTypeSpec::HashMap]),
++            ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::SignedInt, ReturnTypeSpec::HashMap(None)]),
+             ReturnTypeSpec::Tuple(vec![ReturnTypeSpec::Bool, ReturnTypeSpec::DefaultFallback]),
+         ] {
+             let (cands, capped) = const_safe_labels(&forbidden, limit);
+--- a/crates/turtles-rewrite/src/schemata/mod.rs
++++ b/crates/turtles-rewrite/src/schemata/mod.rs
+@@ -4,14 +4,17 @@
+ mod attrs;
+ mod collect;
+ mod cond_and_method;
++mod field_and_const;
+ mod fn_value;
+ mod fn_value_generics;
+ mod fn_value_trivial;
+ mod fn_value_tuple;
+ mod match_arm;
++mod number_and_order;
+ mod purity;
+ mod render;
+ mod select_arm;
++mod stmt_delete;
+ mod visit_expr;
+ mod visit_types;
+ 
+@@ -245,6 +248,20 @@
+     MatchArmGuardBypass,
+     MatchArmGuard,
+     ConditionNegation,
++    ConditionConstant,
++    StmtDelete,
++    IntLit {
++        value: u128,
++        suffix: String,
++    },
++    NumberStep,
++    OrderReverse,
++    IterEmpty {
++        values: Vec<String>,
++    },
++    FieldDelete {
++        without: String,
++    },
+     MethodSwap {
+         recv_span: SourceSpan,
+         arg_span: Option<SourceSpan>,
+--- a/crates/turtles-rewrite/src/schemata/number_and_order.rs
++++ b/crates/turtles-rewrite/src/schemata/number_and_order.rs
+@@ -0,0 +1,278 @@
++//! Integers one larger or smaller, and arrays and `vec!`s in reverse order.
++
++use std::collections::BTreeSet;
++
++use syn::punctuated::Punctuated;
++use syn::spanned::Spanned;
++
++use super::PlannedNodeKind;
++use super::attrs::{expr_attrs, has_inactive_host_cfg, has_test_attr};
++use super::collect::{ExprCtx, PlanCollector, WorkItem};
++use super::purity::{parse_primitive_type, resolve_known_primitive_type};
++use crate::RewriteError;
++use crate::operators::{NUMBER_STEP_REPLACEMENT_LABELS, OperatorKind};
++
++fn is_int_type(ty: &syn::Type) -> bool {
++    parse_primitive_type(ty).is_some_and(|kind| kind.ref_depth == 0 && kind.base.is_int())
++}
++
++/// Whether `func` is `from` of an integer type, as in `u64::from`.
++fn is_int_from(func: &syn::Expr) -> bool {
++    let syn::Expr::Path(path) = func else {
++        return false;
++    };
++    let mut segments = path.path.segments.iter();
++    let (Some(ty), Some(from), None) = (segments.next(), segments.next(), segments.next()) else {
++        return false;
++    };
++    let ty: syn::Type = syn::Type::Path(syn::TypePath {
++        attrs: Vec::new(),
++        qself: None,
++        path: ty.ident.clone().into(),
++    });
++    from.ident == "from" && is_int_type(&ty)
++}
++
++/// Whether `func` only sets aside room, so that no other number changes what the code does.
++pub(super) fn sets_a_buffer_size(func: &syn::Expr) -> bool {
++    let syn::Expr::Path(path) = func else {
++        return false;
++    };
++    path.path.segments.last().is_some_and(|last| last.ident == "with_capacity")
++}
++
++impl<'a> PlanCollector<'a, '_> {
++    pub(super) fn note_int_const(&mut self, item: &syn::ItemConst) {
++        if is_int_type(&item.ty) {
++            self.int_consts.insert(item.ident.to_string());
++        }
++    }
++
++    /// Whether the source alone says that `expr` is an integer: a step of anything else does not compile.
++    fn is_known_int(&self, expr: &syn::Expr) -> bool {
++        match expr {
++            syn::Expr::MethodCall(call) => call.method == "len" && call.args.is_empty(),
++            syn::Expr::Call(call) => is_int_from(&call.func),
++            syn::Expr::Path(_) | syn::Expr::Cast(_) => {
++                let of_const = matches!(expr, syn::Expr::Path(path)
++                    if path.path.get_ident().is_some_and(|name| self.int_consts.contains(&name.to_string())));
++                of_const
++                    || resolve_known_primitive_type(expr, &self.primitive_scopes)
++                        .is_some_and(|kind| kind.ref_depth == 0 && kind.base.is_int())
++            }
++            _ => false,
++        }
++    }
++
++    pub(super) fn push_number_operands_rev(
++        &mut self,
++        exprs: impl DoubleEndedIterator<Item = &'a syn::Expr>,
++    ) {
++        self.worklist.extend(
++            exprs
++                .rev()
++                .map(|expr| WorkItem::NumberOperand(expr, ExprCtx::NONE)),
++        );
++    }
++
++    fn is_left_out(&self, expr: &syn::Expr, kind: OperatorKind) -> bool {
++        let attrs = expr_attrs(expr);
++        self.config.registry.replacements(kind).is_empty()
++            || has_test_attr(attrs)
++            || has_inactive_host_cfg(attrs, self.config.host_cfg.as_ref())
++    }
++
++    /// An argument, an index or an end of a range: stepped where it is known to be an integer, then visited as ever.
++    pub(super) fn visit_number_operand(
++        &mut self,
++        expr: &'a syn::Expr,
++        ctx: ExprCtx,
++    ) -> Result<(), RewriteError> {
++        let mut inner = ctx;
++        if !self.is_left_out(expr, OperatorKind::NumberStep) && self.is_known_int(expr) {
++            let span = self.line_index.span_from_proc_macro2(expr.span())?;
++            if let Some(node_idx) = self.register_planned_node(
++                OperatorKind::NumberStep,
++                span,
++                span,
++                None,
++                PlannedNodeKind::NumberStep,
++                ctx.needs_parens(),
++            )? {
++                self.parent_stack.push(node_idx);
++                self.worklist.push(WorkItem::PopParentNode);
++                inner = ExprCtx::NONE;
++            }
++        }
++        self.worklist.push(WorkItem::Expr(expr, inner));
++        Ok(())
++    }
++
++    /// Zero gets no smaller neighbour: most integers here have no sign.
++    pub(super) fn plan_int_literal(
++        &mut self,
++        lit: &syn::LitInt,
++        ctx: ExprCtx,
++    ) -> Result<(), RewriteError> {
++        let Ok(value) = lit.base10_parse::<u128>() else {
++            return Ok(());
++        };
++        if self
++            .config
++            .registry
++            .replacements(OperatorKind::NumberStep)
++            .is_empty()
++        {
++            return Ok(());
++        }
++        let span = self.line_index.span_from_proc_macro2(lit.span())?;
++        self.register_planned_node(
++            OperatorKind::NumberStep,
++            span,
++            span,
++            (value == 0).then_some(NUMBER_STEP_REPLACEMENT_LABELS[1]),
++            PlannedNodeKind::IntLit {
++                value,
++                suffix: lit.suffix().to_owned(),
++            },
++            ctx.needs_parens(),
++        )?;
++        Ok(())
++    }
++
++    /// Reverses an array or `vec!` of at least two different elements; what else `expr` is, is left alone.
++    pub(super) fn plan_order_reverse(
++        &mut self,
++        expr: &'a syn::Expr,
++        ctx: ExprCtx,
++    ) -> Result<(), RewriteError> {
++        if !matches!(expr, syn::Expr::Array(_) | syn::Expr::Macro(_))
++            || self.is_left_out(expr, OperatorKind::OrderReverse)
++        {
++            return Ok(());
++        }
++        let (token, elements): (_, Vec<_>) = match expr {
++            syn::Expr::Array(array) => (
++                array.bracket_token.span.open(),
++                array.elems.iter().map(Spanned::span).collect(),
++            ),
++            syn::Expr::Macro(mac) if mac.mac.path.is_ident("vec") => {
++                let parse = Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
++                let Ok(elems) = mac.mac.parse_body_with(parse) else {
++                    return Ok(());
++                };
++                (mac.mac.path.span(), elems.iter().map(Spanned::span).collect())
++            }
++            _ => return Ok(()),
++        };
++        let mut texts = BTreeSet::new();
++        for element in elements {
++            let span = self.line_index.span_from_proc_macro2(element)?;
++            texts.insert(self.source_text.get(span.start..span.end));
++        }
++        if texts.len() < 2 {
++            return Ok(());
++        }
++        let span = self.line_index.span_from_proc_macro2(expr.span())?;
++        let op_span = self.line_index.span_from_proc_macro2(token)?;
++        if let Some(node_idx) = self.register_planned_node(
++            OperatorKind::OrderReverse,
++            span,
++            op_span,
++            None,
++            PlannedNodeKind::OrderReverse,
++            ctx.needs_parens(),
++        )? {
++            self.parent_stack.push(node_idx);
++            self.worklist.push(WorkItem::PopParentNode);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use turtles_model::{OperatorFamily, WorkspaceRelPath};
++
++    use super::super::{RewriteConfig, RewriteOutput, rewrite_file};
++    use crate::SourceFile;
++    use crate::operators::OperatorRegistry;
++
++    fn rewritten(code: &str, families: &[OperatorFamily]) -> RewriteOutput {
++        let source = SourceFile::from_text(WorkspaceRelPath::try_from("src/lib.rs").unwrap(), code.to_owned()).unwrap();
++        let mut cfg = RewriteConfig::new("demo");
++        cfg.registry = OperatorRegistry::default_v1().with_enabled_families(families.iter().copied().collect());
++        let out = rewrite_file(&source, &cfg, &mut 1, None).unwrap();
++        syn::parse_file(&out.rewritten_source).expect("the rewritten source parses");
++        assert_eq!(out.rewritten_source.matches('\n').count(), code.matches('\n').count());
++        out
++    }
++
++    fn found(out: &RewriteOutput) -> Vec<(u32, &str)> {
++        out.active_sites.iter().map(|site| (site.location.line, site.replacement.label.as_ref())).collect()
++    }
++
++    #[test]
++    fn a_written_number_gets_both_neighbours_and_zero_only_the_larger() {
++        let out = rewritten("fn f() {\n    g(7u8);\n    let a = 0;\n    let b = 0x10;\n    let c = 1.5;\n    let d: i8 = -128;\n}\n", &[OperatorFamily::NumberStep]);
++        assert_eq!(found(&out), [(2, "+ 1"), (2, "- 1"), (3, "+ 1"), (4, "+ 1"), (4, "- 1")]);
++        for text in ["1 => 8u8", "2 => 6u8", "_ => 7u8", "3 => 1,", "4 => 17", "5 => 15", "_ => 0x10"] {
++            assert!(out.rewritten_source.contains(text), "{text}: {}", out.rewritten_source);
++        }
++    }
++
++    #[test]
++    fn an_operand_is_stepped_only_where_the_source_says_it_is_an_integer() {
++        let code = "const PAGE: usize = 5;\nconst NAME: &str = \"n\";\nfn f(n: u32, s: &str, r: &u32, v: &[u8]) {\n    g(PAGE);\n    g(NAME);\n    g(n);\n    g(s);\n    g(r);\n    \
++                    v.at(v.len());\n    g(u64::from(n));\n    g(n as usize);\n    g(String::from(s));\n    h(&v[..PAGE]);\n    let n = other();\n    g(n);\n}\n";
++        let lines: Vec<u32> = found(&rewritten(code, &[OperatorFamily::NumberStep])).iter().filter(|(_, label)| *label == "+ 1").map(|(line, _)| *line).collect();
++        // Line 10 twice: the converted number, and the one it is converted from.
++        assert_eq!(lines, [4, 6, 9, 10, 10, 11, 13]);
++    }
++
++    #[test]
++    fn only_the_room_a_collection_sets_aside_is_left_alone() {
++        let code = "fn f(n: usize, v: &[u8]) {\n    let a = Vec::<u8>::with_capacity(v.len() + 1);\n    let b = broadcast::channel(16);\n    \
++                    let c = tokio::sync::broadcast::channel::<u8>(n);\n    let d = mpsc::channel(n);\n}\n";
++        let lines: Vec<u32> = found(&rewritten(code, &OperatorFamily::ALL)).iter().map(|(line, _)| *line).collect();
++        // The first is the function's own value.
++        assert_eq!(lines, [1, 3, 3, 4, 4, 5, 5]);
++    }
++
++    #[test]
++    fn an_order_is_reversed_where_there_are_two_different_elements() {
++        let code = "fn f(a: i32, b: i32) {\n    g([a, b]);\n    g(vec![a,\n        b]);\n    g([a]);\n    g([a, a]);\n    g(vec![a; 3]);\n    g([a; 3]);\n    h!(a, b);\n    [a, b].iter().for_each(k);\n    for x in [a, b] { g(x); }\n}\n";
++        let out = rewritten(code, &[OperatorFamily::OrderReverse]);
++        assert_eq!(found(&out), [(2, "reversed"), (3, "reversed"), (10, "reversed"), (11, "reversed")]);
++    }
++
++    #[test]
++    fn what_stands_inside_keeps_its_own_changes() {
++        let out = rewritten("fn f(a: i32, v: &mut V) {\n    v.put([a + 1, 2], a as u8);\n}\n", &OperatorFamily::ALL);
++        let labels: Vec<&str> = found(&out).iter().map(|(_, label)| *label).collect();
++        for label in ["delete_stmt", "reversed", "-", "*", "+ 1", "- 1"] {
++            assert!(labels.contains(&label), "{label} in {labels:?}");
++        }
++    }
++
++    #[test]
++    fn a_number_is_found_in_a_struct_a_range_a_block_with_a_constant_and_a_closure_of_a_types_constant() {
++        let code = "fn f(n: u8, v: &V, old: S) {\n    g(S { a: 1 });\n    g(S { a: 2, ..old });\n    for i in n..9 {}\n    const P: usize = 5;\n    v.at(P);\n    g(-3);\n}\n\
++                    impl S {\n    const C: fn() -> u8 = || 4;\n}\ntrait T {\n    const C: fn() -> u8 = || 5;\n}\n";
++        let lines: Vec<u32> = found(&rewritten(code, &[OperatorFamily::NumberStep])).iter().filter(|(_, label)| *label == "+ 1").map(|(line, _)| *line).collect();
++        assert_eq!(lines, [2, 3, 4, 4, 6, 7, 10, 13]);
++    }
++
++    #[test]
++    fn a_const_fn_gets_the_neighbour_and_the_reversed_order_too() {
++        let code = "const fn f(n: u32) -> [u32; 2] {\n    [g(n), 4]\n}\n";
++        let source = SourceFile::from_text(WorkspaceRelPath::try_from("src/lib.rs").unwrap(), code.to_owned()).unwrap();
++        let mut cfg = RewriteConfig::new("demo");
++        cfg.registry = OperatorRegistry::default_v1().with_enabled_families([OperatorFamily::NumberStep, OperatorFamily::OrderReverse].into_iter().collect());
++        let plan = super::super::plan_file_mutations(&source, &cfg, &mut 1).unwrap();
++        let texts: Vec<String> = plan.sites().iter().map(|site| super::super::rewrite_single_mutant_const_safe(&source, &plan, site.id).unwrap()).collect();
++        for text in ["__turtles_a.reverse()", "((n) + 1)", "((n) - 1)", ", 5]", ", 3]"] {
++            assert!(texts.iter().any(|t| t.contains(text)), "{text}: {texts:?}");
++        }
++    }
++}
+--- a/crates/turtles-rewrite/src/schemata/purity.rs
++++ b/crates/turtles-rewrite/src/schemata/purity.rs
+@@ -88,6 +88,10 @@
+         }
+     }
+ 
++    pub(crate) const fn is_int(self) -> bool {
++        self.matches_unsuffixed(UnsuffixedNumericKind::Int)
++    }
++
+     const fn matches_unsuffixed(self, kind: UnsuffixedNumericKind) -> bool {
+         match kind {
+             UnsuffixedNumericKind::Int => matches!(
+--- a/crates/turtles-rewrite/src/schemata/render.rs
++++ b/crates/turtles-rewrite/src/schemata/render.rs
+@@ -11,7 +11,7 @@
+ use super::purity::compare_op_code;
+ use super::{PlannedArm, PlannedNode, PlannedNodeKind, RewriteOutput, RewritePlan};
+ use crate::RewriteError;
+-use crate::operators::OperandEvalStrategy;
++use crate::operators::{ITER_EMPTY_REPLACEMENT_LABEL, OperandEvalStrategy};
+ use crate::source::{
+     SourceFile, SourceSpan, TextEdit, pad_replacement_newlines, splice_line_preserving,
+ };
+@@ -293,6 +293,12 @@
+     disabled_ids: &BTreeSet<MutantId>,
+     edit_offsets: &[EditOffsetEntry],
+ ) -> Vec<MutatedFnScope> {
++    let stmt_deletes: BTreeSet<MutantId> = plan
++        .sites
++        .iter()
++        .filter(|site| site.operator == crate::operators::OperatorKind::StmtDelete)
++        .map(|site| site.id)
++        .collect();
+     let mut scopes = Vec::new();
+     for planned in &plan.fn_scopes {
+         let active_mutant_ids: Vec<MutantId> = planned
+@@ -309,11 +315,17 @@
+             map_orig_span_to_rewritten(planned.body_span, edit_offsets);
+         let body_start_byte = body_start_byte.max(sig_start_byte);
+         let body_end_byte = body_end_byte.max(body_start_byte);
++        let stmt_delete_ids = active_mutant_ids
++            .iter()
++            .copied()
++            .filter(|id| stmt_deletes.contains(id))
++            .collect();
+         scopes.push(MutatedFnScope {
+             sig_start_byte,
+             body_start_byte,
+             body_end_byte,
+             active_mutant_ids,
++            stmt_delete_ids,
+         });
+     }
+     scopes
+@@ -568,6 +580,73 @@
+                 &mut spans,
+             )?;
+         }
++        (PlannedNodeKind::ConditionConstant, OperandEvalStrategy::ConditionConstant) => {
++            render_condition_constant(source, node.span, child_edits, site_id, active_arms, &mut out, &mut spans)?;
++        }
++        (PlannedNodeKind::IntLit { value, suffix }, OperandEvalStrategy::NumberStep) => {
++            let _ = write!(
++                out,
++                "{{ ::__turtles_runtime::record_reach({site_id}); match ::__turtles_runtime::active_mutant() {{ "
++            );
++            for arm in active_arms {
++                let text = neighbour(*value, suffix, &arm.replacement.label);
++                push_arm(arm.id, &format!("{} => {text}", arm.id.get()), &mut out, &mut spans);
++                out.push_str(", ");
++            }
++            let _ = write!(out, "_ => {} }} }}", slice_span(source, node.span)?);
++        }
++        (PlannedNodeKind::NumberStep, OperandEvalStrategy::NumberStep) => {
++            let _ = write!(
++                out,
++                "{{ ::__turtles_runtime::record_reach({site_id}); #[allow(unused_parens, unused_braces)] let __turtles_v = "
++            );
++            push_rendered_segment(&render_with_children(source, node.span, child_edits)?, &mut out, &mut spans);
++            out.push_str("; #[allow(arithmetic_overflow, unconditional_panic)] match ::__turtles_runtime::active_mutant() { ");
++            for arm in active_arms {
++                let text = format!("{} => __turtles_v {}", arm.id.get(), arm.replacement.label);
++                push_arm(arm.id, &text, &mut out, &mut spans);
++                out.push_str(", ");
++            }
++            out.push_str("_ => __turtles_v } }");
++        }
++        (PlannedNodeKind::OrderReverse, OperandEvalStrategy::OrderReverse) => {
++            out.push_str("match ");
++            push_rendered_segment(&render_with_children(source, node.span, child_edits)?, &mut out, &mut spans);
++            let _ = write!(out, " {{ mut __turtles_a => {{ ::__turtles_runtime::record_reach({site_id}); ");
++            let text = format!("if ::__turtles_runtime::active_mutant() == {site_id} {{ __turtles_a.reverse(); }}");
++            push_arm(active_arms[0].id, &text, &mut out, &mut spans);
++            out.push_str(" __turtles_a } }");
++        }
++        (PlannedNodeKind::IterEmpty { .. }, OperandEvalStrategy::IterEmpty) => {
++            let once: Vec<&PlannedArm> = active_arms.iter().filter(|arm| arm.replacement.label != ITER_EMPTY_REPLACEMENT_LABEL).collect();
++            if !once.is_empty() {
++                out.push_str("::core::iter::Iterator::chain(");
++            }
++            out.push_str("::core::iter::Iterator::take(");
++            push_rendered_segment(&render_with_children(source, node.span, child_edits)?, &mut out, &mut spans);
++            out.push_str(", ");
++            let ids: Vec<String> = active_arms.iter().map(|arm| arm.id.get().to_string()).collect();
++            let _ = write!(out, "{{ ::__turtles_runtime::record_reach({site_id}); match ::__turtles_runtime::active_mutant() {{ {} => 0, _ => usize::MAX }} }})", ids.join(" | "));
++            if !once.is_empty() {
++                out.push_str(", match ::__turtles_runtime::active_mutant() { ");
++                for arm in once {
++                    let value = arm.replacement.emitted_op.as_deref().unwrap_or_default();
++                    push_arm(arm.id, &format!("{} => ::core::option::Option::Some({value})", arm.id.get()), &mut out, &mut spans);
++                    out.push_str(", ");
++                }
++                out.push_str("_ => ::core::option::Option::None })");
++            }
++        }
++        (PlannedNodeKind::FieldDelete { without }, OperandEvalStrategy::FieldDelete) => {
++            let _ = write!(out, "if ::__turtles_runtime::record_and_is_not_active({site_id}) {{ ");
++            push_rendered_segment(&render_with_children(source, node.span, child_edits)?, &mut out, &mut spans);
++            out.push_str(" } else { ");
++            push_arm(active_arms[0].id, without, &mut out, &mut spans);
++            out.push_str(" }");
++        }
++        (PlannedNodeKind::StmtDelete, OperandEvalStrategy::StmtDelete) => {
++            render_stmt_delete(source, node.span, child_edits, active_arms[0].id, &mut out, &mut spans)?;
++        }
+         (
+             PlannedNodeKind::MethodSwap {
+                 recv_span,
+@@ -1126,6 +1205,92 @@
+     Ok(())
+ }
+ 
++fn neighbour(value: u128, suffix: &str, label: &str) -> String {
++    let value = if label == "+ 1" { value.saturating_add(1) } else { value.saturating_sub(1) };
++    format!("{value}{suffix}")
++}
++
++fn push_arm(id: MutantId, text: &str, out: &mut String, spans: &mut Vec<AttributionSpan>) {
++    let start_byte = out.len();
++    out.push_str(text);
++    spans.push(AttributionSpan {
++        start_byte,
++        end_byte: out.len(),
++        kind: MutantSpanKind::Arm(id),
++    });
++}
++
++fn render_with_children(
++    source: &str,
++    span: SourceSpan,
++    child_edits: &[(SourceSpan, RenderedSegment)],
++) -> Result<RenderedSegment, RewriteError> {
++    let mut sorted: Vec<(SourceSpan, RenderedSegment)> = child_edits.to_vec();
++    sorted.sort_by_key(|(span, _)| (span.start, span.end));
++    render_subslice(source, span, &sorted)
++}
++
++fn render_condition_constant(
++    source: &str,
++    node_span: SourceSpan,
++    child_edits: &[(SourceSpan, RenderedSegment)],
++    site_id: u32,
++    active_arms: &[PlannedArm],
++    out: &mut String,
++    spans: &mut Vec<AttributionSpan>,
++) -> Result<(), RewriteError> {
++    let mut sorted_child_edits: Vec<(SourceSpan, RenderedSegment)> = child_edits.to_vec();
++    sorted_child_edits.sort_by_key(|(span, _)| (span.start, span.end));
++    let cond = render_subslice(source, node_span, &sorted_child_edits)?;
++    let _ = write!(
++        out,
++        "{{ ::__turtles_runtime::record_reach({site_id}); #[allow(unused_parens, unused_braces)] let __turtles_c: bool = ("
++    );
++    push_rendered_segment(&cond, out, spans);
++    out.push_str("); match ::__turtles_runtime::active_mutant() { ");
++    for arm in active_arms {
++        let arm_start = out.len();
++        let _ = write!(out, "{} => {}", arm.id.get(), arm.replacement.label);
++        spans.push(AttributionSpan {
++            start_byte: arm_start,
++            end_byte: out.len(),
++            kind: MutantSpanKind::Arm(arm.id),
++        });
++        out.push_str(", ");
++    }
++    out.push_str("_ => __turtles_c } }");
++    Ok(())
++}
++
++fn render_stmt_delete(
++    source: &str,
++    node_span: SourceSpan,
++    child_edits: &[(SourceSpan, RenderedSegment)],
++    arm_id: MutantId,
++    out: &mut String,
++    spans: &mut Vec<AttributionSpan>,
++) -> Result<(), RewriteError> {
++    let mut sorted_child_edits: Vec<(SourceSpan, RenderedSegment)> = child_edits.to_vec();
++    sorted_child_edits.sort_by_key(|(span, _)| (span.start, span.end));
++    let stmt = render_subslice(source, node_span, &sorted_child_edits)?;
++    out.push_str("{ if ");
++    let arm_start = out.len();
++    let _ = write!(
++        out,
++        "::__turtles_runtime::record_and_is_not_active({})",
++        arm_id.get()
++    );
++    spans.push(AttributionSpan {
++        start_byte: arm_start,
++        end_byte: out.len(),
++        kind: MutantSpanKind::Arm(arm_id),
++    });
++    out.push_str(" { ");
++    push_rendered_segment(&stmt, out, spans);
++    out.push_str("; } }");
++    Ok(())
++}
++
+ #[allow(clippy::too_many_arguments)]
+ fn render_method_swap(
+     source: &str,
+@@ -1516,6 +1681,27 @@
+             let cond = slice_span(source, node.span)?;
+             Ok(format!("!({cond})"))
+         }
++        (PlannedNodeKind::ConditionConstant, OperandEvalStrategy::ConditionConstant) => {
++            let cond = slice_span(source, node.span)?;
++            match rep {
++                "true" => Ok(format!("(true || ({cond}))")),
++                _ => Ok(format!("(false && ({cond}))")),
++            }
++        }
++        (PlannedNodeKind::StmtDelete, OperandEvalStrategy::StmtDelete) => Ok("{}".to_owned()),
++        (PlannedNodeKind::IterEmpty { .. }, OperandEvalStrategy::IterEmpty) => {
++            let emptied = format!("::core::iter::Iterator::take({}, 0)", slice_span(source, node.span)?);
++            Ok(if rep == ITER_EMPTY_REPLACEMENT_LABEL { emptied } else { format!("::core::iter::Iterator::chain({emptied}, ::core::option::Option::Some({rep}))") })
++        }
++        (PlannedNodeKind::FieldDelete { without }, OperandEvalStrategy::FieldDelete) => Ok(without.clone()),
++        (PlannedNodeKind::IntLit { value, suffix }, OperandEvalStrategy::NumberStep) => Ok(neighbour(*value, suffix, rep)),
++        (PlannedNodeKind::NumberStep, OperandEvalStrategy::NumberStep) => {
++            Ok(format!("(({}) {rep})", slice_span(source, node.span)?))
++        }
++        (PlannedNodeKind::OrderReverse, OperandEvalStrategy::OrderReverse) => Ok(format!(
++            "{{ let mut __turtles_a = {}; __turtles_a.reverse(); __turtles_a }}",
++            slice_span(source, node.span)?
++        )),
+         (
+             PlannedNodeKind::MethodSwap {
+                 recv_span,
+@@ -1664,8 +1850,10 @@
+                     let is_paren_wrapper = slice
+                         .starts_with("({ ::__turtles_runtime::record_reach(")
+                         && slice.ends_with("})");
++                    let is_statement_wrapper = slice.starts_with("{ if ::__turtles_runtime::record_and_is_not_active(")
++                        && slice.ends_with("; } }");
+                     assert!(
+-                        is_bare_wrapper || is_paren_wrapper,
++                        is_bare_wrapper || is_paren_wrapper || is_statement_wrapper,
+                         "wrapper slice must cover exact switch block, got {slice:?}"
+                     );
+                 }
+--- a/crates/turtles-rewrite/src/schemata/stmt_delete.rs
++++ b/crates/turtles-rewrite/src/schemata/stmt_delete.rs
+@@ -0,0 +1,109 @@
++//! Deletion of a call or assignment statement whose value is discarded.
++
++use syn::spanned::Spanned;
++
++use super::PlannedNodeKind;
++use super::attrs::{expr_attrs, has_inactive_host_cfg, has_test_attr};
++use super::collect::{PlanCollector, WorkItem};
++use crate::RewriteError;
++use crate::operators::OperatorKind;
++
++/// The token that names a deletable statement in a report, or `None` when its deletion says nothing about the tests.
++fn deletable(mut expr: &syn::Expr) -> Option<proc_macro2::Span> {
++    loop {
++        match expr {
++            syn::Expr::Await(inner) => expr = &inner.base,
++            syn::Expr::Try(inner) => expr = &inner.expr,
++            syn::Expr::Call(call) => {
++                let is_drop = matches!(&*call.func, syn::Expr::Path(path)
++                    if path.path.segments.last().is_some_and(|segment| segment.ident == "drop"));
++                return (!is_drop).then(|| call.func.span());
++            }
++            syn::Expr::MethodCall(call) => return Some(call.method.span()),
++            syn::Expr::Assign(assign) => {
++                return (!matches!(&*assign.left, syn::Expr::Infer(_))).then(|| assign.eq_token.span());
++            }
++            syn::Expr::Binary(bin) if is_compound_assign(&bin.op) => return Some(bin.op.span()),
++            _ => return None,
++        }
++    }
++}
++
++fn is_compound_assign(op: &syn::BinOp) -> bool {
++    use crate::operators::OperandEvalStrategy::CompoundAssign;
++    OperatorKind::from_syn_bin_op(op).is_some_and(|kind| kind.eval_strategy() == CompoundAssign)
++}
++
++impl<'a> PlanCollector<'a, '_> {
++    pub(super) fn plan_stmt_delete(&mut self, expr: &'a syn::Expr) -> Result<(), RewriteError> {
++        let attrs = expr_attrs(expr);
++        if self.config.registry.replacements(OperatorKind::StmtDelete).is_empty()
++            || has_test_attr(attrs)
++            || has_inactive_host_cfg(attrs, self.config.host_cfg.as_ref())
++        {
++            return Ok(());
++        }
++        let Some(token) = deletable(expr) else {
++            return Ok(());
++        };
++        let node_span = self.line_index.span_from_proc_macro2(expr.span())?;
++        let op_span = self.line_index.span_from_proc_macro2(token)?;
++        if let Some(node_idx) = self.register_planned_node(
++            OperatorKind::StmtDelete,
++            node_span,
++            op_span,
++            None,
++            PlannedNodeKind::StmtDelete,
++            false,
++        )? {
++            self.parent_stack.push(node_idx);
++            self.worklist.push(WorkItem::PopParentNode);
++        }
++        Ok(())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::collections::BTreeSet;
++
++    use turtles_model::{OperatorFamily, WorkspaceRelPath};
++
++    use super::super::{RewriteConfig, RewriteOutput, rewrite_file};
++    use crate::SourceFile;
++    use crate::operators::OperatorRegistry;
++
++    fn rewritten(code: &str, families: &[OperatorFamily]) -> RewriteOutput {
++        let source = SourceFile::from_text(WorkspaceRelPath::try_from("src/lib.rs").unwrap(), code.to_owned()).unwrap();
++        let mut cfg = RewriteConfig::new("demo");
++        cfg.registry = OperatorRegistry::default_v1().with_enabled_families(families.iter().copied().collect::<BTreeSet<_>>());
++        let out = rewrite_file(&source, &cfg, &mut 1, None).unwrap();
++        syn::parse_file(&out.rewritten_source).expect("the rewritten source parses");
++        assert_eq!(out.rewritten_source.matches('\n').count(), code.matches('\n').count());
++        out
++    }
++
++    #[test]
++    fn a_discarded_call_and_an_assignment_can_be_deleted_and_nothing_else() {
++        let code = "async fn f(v: &mut Vec<i32>, s: &S) -> Result<i32, E> {\n    v.push(1);\n    note(2);\n    s.save(v)\n        .await?;\n    s.n = 3;\n    v[0] += 4;\n    \
++                    drop(v);\n    _ = note(5);\n    let kept = note(6);\n    #[cfg(test)]\n    note(7);\n    if kept { note(8); }\n    note(9)\n}\n";
++        let out = rewritten(code, &[OperatorFamily::StmtDelete]);
++        let lines: Vec<u32> = out.active_sites.iter().map(|site| site.location.line).collect();
++        assert_eq!(lines, [2, 3, 4, 6, 7, 13]);
++    }
++
++    #[test]
++    fn a_deleted_statement_keeps_the_mutants_inside_it() {
++        let out = rewritten("fn f(v: &mut Vec<i32>, a: i32) {\n    v.push(a + 1);\n    v[0] += a;\n}\n", &OperatorFamily::ALL);
++        let inside = |label: &str| out.active_sites.iter().filter(|site| site.replacement.label == label).count();
++        assert_eq!((inside("delete_stmt"), inside("-"), inside("-=")), (2, 1, 1));
++    }
++
++    #[test]
++    fn an_if_condition_becomes_true_and_false_and_a_while_or_a_pattern_does_not() {
++        let code = "fn f(a: i32, b: Option<i32>) {\n    if a == 1 { g(); } else if !h() { g(); }\n    while a < 2 { g(); }\n    if let Some(_) = b { g(); }\n    if true { g(); }\n}\n";
++        let out = rewritten(code, &[OperatorFamily::ConditionConstant]);
++        let found: Vec<(u32, &str)> = out.active_sites.iter().map(|site| (site.location.line, site.replacement.label.as_ref())).collect();
++        assert_eq!(found, [(2, "true"), (2, "false"), (2, "true"), (2, "false")]);
++    }
++}
+--- a/crates/turtles-rewrite/src/schemata/visit_expr.rs
++++ b/crates/turtles-rewrite/src/schemata/visit_expr.rs
+@@ -8,6 +8,7 @@
+     const_expr_has_skip_candidate, is_let_chain_operand, is_signed_min_int_literal,
+ };
+ use super::collect::{ExprCtx, PlanCollector, WorkItem};
++use super::number_and_order::sets_a_buffer_size;
+ use super::purity::{
+     PrimitiveScopeFrame, ProbeCandidate, is_weak_mutation_probe_eligible,
+     record_pat_primitive_bindings,
+@@ -32,6 +33,7 @@
+             self.worklist.push(WorkItem::PopBitOrChain);
+         }
+ 
++        self.plan_order_reverse(expr, ctx)?;
+         match expr {
+             syn::Expr::Const(e) => self.record_skip(SkipMetricCategory::Const, e.span()),
+             syn::Expr::Unsafe(e) => {
+@@ -241,8 +243,10 @@
+             }
+         }
+ 
+-        self.worklist
+-            .push(WorkItem::Expr(&un.expr, ctx.right_edge()));
++        if !guarded_signed_min {
++            self.worklist
++                .push(WorkItem::Expr(&un.expr, ctx.right_edge()));
++        }
+         Ok(())
+     }
+ 
+@@ -251,6 +255,9 @@
+         expr_lit: &'a syn::ExprLit,
+         ctx: ExprCtx,
+     ) -> Result<(), RewriteError> {
++        if let syn::Lit::Int(lit_int) = &expr_lit.lit {
++            self.plan_int_literal(lit_int, ctx)?;
++        }
+         if let syn::Lit::Bool(lit_bool) = &expr_lit.lit {
+             let kind = OperatorKind::from_bool_lit(lit_bool.value());
+             if !self.config.registry.replacements(kind).is_empty() {
+@@ -269,6 +276,14 @@
+     }
+ 
+     fn visit_struct_expr(&mut self, expr_struct: &'a syn::ExprStruct) {
++        if expr_struct.rest.is_some() {
++            self.worklist.push(WorkItem::StructWithBase(expr_struct));
++        } else {
++            self.push_struct_parts(expr_struct);
++        }
++    }
++
++    pub(super) fn push_struct_parts(&mut self, expr_struct: &'a syn::ExprStruct) {
+         self.push_qself_and_path(expr_struct.qself.as_ref(), &expr_struct.path);
+         self.push_opt_expr(expr_struct.rest.as_deref());
+         for field in expr_struct.fields.iter().rev() {
+@@ -290,7 +305,9 @@
+                     .push(WorkItem::Expr(&e.left, ctx.left_continuation()));
+             }
+             syn::Expr::Call(e) => {
+-                self.push_exprs_rev(e.args.iter());
++                if !sets_a_buffer_size(&e.func) {
++                    self.push_number_operands_rev(e.args.iter());
++                }
+                 self.worklist
+                     .push(WorkItem::Expr(&e.func, ctx.left_continuation()));
+             }
+@@ -317,7 +334,8 @@
+                     .extend(e.inputs.iter().rev().map(WorkItem::Pat));
+             }
+             syn::Expr::Index(e) => {
+-                self.worklist.push(WorkItem::Expr(&e.index, ExprCtx::NONE));
++                self.worklist
++                    .push(WorkItem::NumberOperand(&e.index, ExprCtx::NONE));
+                 self.worklist
+                     .push(WorkItem::Expr(&e.expr, ctx.left_continuation()));
+             }
+@@ -362,8 +380,14 @@
+             syn::Expr::Paren(e) => self.worklist.push(WorkItem::Expr(&e.expr, ExprCtx::NONE)),
+             syn::Expr::Range(e) => {
+                 self.record_skip(SkipMetricCategory::NonSwitchable, e.span());
+-                self.push_opt_expr_ctx(e.end.as_deref(), ctx.range_end());
+-                self.push_opt_expr_ctx(e.start.as_deref(), ctx.left_continuation());
++                if let Some(end) = e.end.as_deref() {
++                    self.worklist
++                        .push(WorkItem::NumberOperand(end, ctx.range_end()));
++                }
++                if let Some(start) = e.start.as_deref() {
++                    self.worklist
++                        .push(WorkItem::NumberOperand(start, ctx.left_continuation()));
++                }
+             }
+             syn::Expr::Reference(e) => self
+                 .worklist

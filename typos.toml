@@ -1,0 +1,3 @@
+[files]
+# The owner's build order, partly in German.
+extend-exclude = ["AUFTRAG.md", "NACHTRAG*.md", "scripts/turtles.patch"]

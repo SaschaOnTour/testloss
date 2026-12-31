@@ -1,0 +1,30 @@
+#[test]
+fn twice() {
+    assert!(a());
+}
+#[test]
+fn new_name() {
+    assert!(c());
+}
+fn check() {
+    assert_eq!(d(), 1);
+}
+#[test]
+fn moved_into_helper() {
+    check();
+}
+#[test]
+fn weaker() {
+    assert!(f());
+}
+#[test]
+#[ignore]
+fn ignored() {}
+fn attribute() {}
+
+#[test]
+fn goes_through_cases() {
+    for n in [1, 3] {
+        assert_eq!(f(n), n);
+    }
+}

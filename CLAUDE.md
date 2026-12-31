@@ -1,0 +1,34 @@
+# Working on testloss
+
+`AUFTRAG.md` and the additions `NACHTRAG*.md` are the owner's build order. They decide what the
+program does. `docs/invariants.md` says what must always hold, `docs/adr/` why things are as they are.
+
+## Before a change is done
+
+```bash
+nix develop -c scripts/gate.sh             # about 20 seconds
+nix develop -c scripts/gate.sh --mutants   # about 2 minutes
+```
+
+The gate is the one CI runs. It is red as long as a test or an assertion that the change has lost
+has no reason in `docs/lost-tests.md`. First ask whether the loss was meant at all.
+
+Whoever reviews a change checks each entry it adds there against the code, and is not the one who
+wrote it.
+
+- `scripts/fuzz.sh 60` after a change to a reader or to how git's answers are read.
+- `scripts/proofs.sh` after a change to a function that `proofs.rs` calls.
+
+## Rules
+
+- First the contract or the failing test, then the code. A rule that one function can keep stands
+  there as `#[requires]` or `#[ensures]` and in the table of `docs/invariants.md`.
+- `rustqual.toml` is the architecture. A finding is fixed in the code. An allowance for rustqual,
+  Clippy or the mutants needs the owner's word.
+- Whatever keeps the comparison from being complete is an error with exit code 2 that names the
+  file. Nothing is left out in silence, and nothing panics on purpose.
+- Test names say what holds, not what is called.
+- A new language is an adapter that implements `SourceReader`, a rule in `settings` for its files, a
+  line in `cli`, and its edges in `rustqual.toml`. It also needs a dialect in
+  `tests/it/property/dialects.rs` and a target in `fuzz/`.
+- `ridx` answers questions about the code and serves as the language server.

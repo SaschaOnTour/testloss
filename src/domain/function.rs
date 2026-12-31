@@ -1,0 +1,81 @@
+//! A function as the comparison sees it.
+
+use std::collections::BTreeSet;
+
+/// Where a function's name stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+}
+
+/// When a test is left out of a normal run. The order is the comparison: more is worse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ignored {
+    #[default]
+    Never,
+    /// Through `cfg_attr`, so only in some builds.
+    Sometimes,
+    Always,
+}
+
+/// What an assertion holds the code to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Says {
+    /// `assert!`
+    ThatAConditionHolds,
+    /// `assert_eq!`
+    WhatAValueIs,
+    /// A call of an asserting function: what it says stands there.
+    WhatAHelperChecks,
+}
+
+/// One use of an assertion macro, or one call of an asserting function.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Assertion {
+    /// The name and the arguments, without what formatting and comments change.
+    pub(crate) text: String,
+    pub(crate) says: Says,
+}
+
+/// The rows of an array, without what formatting and comments change.
+pub(crate) type Table = Vec<String>;
+
+/// A function of one of the two trees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Function {
+    pub(crate) name: String,
+    pub(crate) place: Place,
+    /// The inline modules around it, outermost first.
+    pub(crate) modules: Vec<String>,
+    /// By its attribute, by standing in `proptest!`, by its name, or as the call of a helper that
+    /// the configuration names.
+    pub(crate) is_test: bool,
+    /// Whether the test harness runs it by itself.
+    pub(crate) has_test_attribute: bool,
+    pub(crate) ignored: Ignored,
+    pub(crate) should_panic: bool,
+    pub(crate) assertions: Vec<Assertion>,
+    /// The arrays in the body that stand in no assertion.
+    pub(crate) tables: Vec<Table>,
+    /// How many `#[case]` attributes it has.
+    pub(crate) cases: usize,
+    /// The names it calls.
+    pub(crate) calls: BTreeSet<String>,
+    /// The body, without what formatting and comments change.
+    pub(crate) body: String,
+    /// The helper and its arguments, if this is such a call; for a function there are none.
+    pub(crate) words: Vec<String>,
+}
+
+impl Function {
+    /// Whether it is one of the functions that are compared: a test, or one that asserts.
+    pub(crate) fn is_check(&self) -> bool {
+        self.is_test || !self.assertions.is_empty()
+    }
+
+    /// How many of its assertions say `what`.
+    pub(crate) fn saying(&self, what: Says) -> usize {
+        self.assertions.iter().filter(|a| a.says == what).count()
+    }
+}

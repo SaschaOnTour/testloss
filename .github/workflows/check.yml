@@ -1,0 +1,74 @@
+# What has to hold before a merge and before a release. Both workflows call this one, so that they
+# cannot come to ask for different things.
+name: Check
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: The revision whose tests must still be there
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'rust-toolchain.toml', 'scripts/turtles.patch') }}
+      - uses: Swatinem/rust-cache@v2
+      - run: nix develop -c scripts/gate.sh --base "$BASE"
+        env:
+          BASE: ${{ inputs.base }}
+
+  random:
+    name: Random changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'rust-toolchain.toml', 'scripts/turtles.patch') }}
+      - uses: Swatinem/rust-cache@v2
+      - run: nix develop -c cargo nextest run --locked property
+        env:
+          PROPTEST_CASES: 2000
+
+  oldest-rust:
+    name: Oldest Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # The version that `rust-version` in Cargo.toml promises.
+      - run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+          rustup toolchain install "$version" --profile minimal
+          rm rust-toolchain.toml
+          cargo "+$version" check --locked
+
+  macos:
+    name: Tests on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked

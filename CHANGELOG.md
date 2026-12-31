@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Compares the tests and assertions of a git revision with those of the working tree, by name and
+  over the whole repository, for Rust, Python and shell.
+- Reports vanished tests and asserting helpers, lost test attributes, newly ignored tests, lost
+  `should_panic`, fewer and weaker assertions, fewer cases in a table of a Rust test, deleted and changed snapshots, and lost test data.
+- Lists renamed tests apart, names the asserting helper a changed test now calls, and names the new
+  call of a shell helper that a vanished one may have become.
+- Text and JSON output, and `testloss.toml` for the names and files of a project.

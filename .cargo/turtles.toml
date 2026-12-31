@@ -1,0 +1,8 @@
+schema_version = 1
+
+exclude_files = [
+    # A mutant in a test asks nothing of the program.
+    "src/**/tests/**",
+    # The proofs are compiled for Kani only.
+    "src/**/proofs.rs",
+]

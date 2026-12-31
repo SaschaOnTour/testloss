@@ -1,0 +1,39 @@
+[package]
+name = "testloss-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+testloss = { path = ".." }
+
+[[bin]]
+name = "rust_source"
+path = "fuzz_targets/rust_source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "python_source"
+path = "fuzz_targets/python_source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "shell_source"
+path = "fuzz_targets/shell_source.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "git_answers"
+path = "fuzz_targets/git_answers.rs"
+test = false
+doc = false
+
+# Not a member of the project it tests.
+[workspace]

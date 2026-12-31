@@ -1,0 +1,125 @@
+//! Snapshots and test data (INV-12).
+
+use crate::support::{Files, Repo};
+
+const NONE: [&str; 0] = [];
+
+fn snapshot(line: usize, body: &str) -> String {
+    format!("---\nsource: src/lib.rs\nassertion_line: {line}\n---\n{body}\n")
+}
+
+fn changed(before: Files, after: Files) -> Vec<String> {
+    Repo::changed(before, after).findings()
+}
+
+/// Changes files under `data`, which the configuration calls test data.
+fn data(before: Files, after: Files) -> Vec<String> {
+    let settings = ("testloss.toml", "test_data = [\"data/**\"]\n");
+    changed(
+        &[&[settings], before].concat(),
+        &[&[settings], after].concat(),
+    )
+}
+
+#[test]
+fn a_changed_snapshot_is_reported() {
+    assert_eq!(
+        changed(
+            &[("src/snapshots/a.snap", &snapshot(1, "one"))],
+            &[("src/snapshots/a.snap", &snapshot(1, "two"))]
+        ),
+        ["snapshot_changed src/snapshots/a.snap new"]
+    );
+}
+
+#[test]
+fn a_deleted_snapshot_is_reported() {
+    assert_eq!(
+        changed(
+            &[("a.snap", &snapshot(1, "one")), ("b.snap", "two")],
+            &[("b.snap", "two")]
+        ),
+        ["snapshot_deleted a.snap old"]
+    );
+}
+
+#[test]
+fn a_snapshot_that_moved_or_has_another_header_is_no_loss() {
+    assert_eq!(
+        changed(
+            &[
+                ("a.snap", &snapshot(1, "one")),
+                ("b.snap", &snapshot(5, "two"))
+            ],
+            &[
+                ("c.snap", &snapshot(1, "one")),
+                ("b.snap", &snapshot(9, "two"))
+            ]
+        ),
+        NONE
+    );
+}
+
+#[test]
+fn one_new_snapshot_does_not_stand_for_two_old_ones() {
+    assert_eq!(
+        changed(
+            &[("a.snap", "one"), ("b.snap", "one")],
+            &[("c.snap", "one")]
+        ),
+        ["snapshot_deleted b.snap old"]
+    );
+}
+
+#[test]
+fn a_rule_in_the_body_of_a_snapshot_belongs_to_the_body() {
+    let body = |first: &str| snapshot(1, &format!("{first}\n---\nend"));
+    assert_eq!(
+        changed(&[("a.snap", &body("abc"))], &[("a.snap", &body("bbc"))]),
+        ["snapshot_changed a.snap new"]
+    );
+}
+
+#[test]
+fn deleted_test_data_is_reported() {
+    assert_eq!(
+        data(
+            &[("data/a.json", "{}"), ("data/b.txt", "b")],
+            &[("data/b.txt", "b")]
+        ),
+        ["data_deleted data/a.json old"]
+    );
+}
+
+#[test]
+fn moved_test_data_is_no_loss() {
+    assert_eq!(
+        data(&[("data/a.json", "{}")], &[("data/deep/a.json", "{}")]),
+        NONE
+    );
+}
+
+#[test]
+fn a_changed_line_of_test_data_counts_and_a_moved_or_added_one_does_not() {
+    let lines = |after: &str| data(&[("data/a.txt", "a\nb\nb\nc\n")], &[("data/a.txt", after)]);
+    assert_eq!(lines("c\nb\nnew\nb\na\n"), NONE);
+    assert_eq!(lines("a\r\nb\r\nb\r\nc"), NONE);
+    assert_eq!(
+        lines("a\nb\nB\nc\n"),
+        ["data_shortened data/a.txt new 4->3 lines"]
+    );
+}
+
+#[test]
+fn binary_test_data_has_no_lines_to_lose() {
+    let repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
+    repo.write("data/a.bin", b"\xff\n\xfe\n");
+    repo.commit();
+    repo.write("data/a.bin", b"\xff\n");
+    assert_eq!(repo.findings(), NONE);
+}
+
+#[test]
+fn a_file_that_is_not_configured_is_not_test_data() {
+    assert_eq!(changed(&[("data/a.json", "{}")], &[]), NONE);
+}

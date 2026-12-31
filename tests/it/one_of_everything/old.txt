@@ -1,0 +1,42 @@
+#[test]
+fn gone() {
+    assert_eq!(a(), 1);
+}
+#[test]
+fn twice() {
+    assert!(a());
+}
+mod m {
+    #[test]
+    fn twice() {
+        assert!(b());
+    }
+}
+#[test]
+fn old_name() {
+    assert!(c());
+}
+#[test]
+#[should_panic]
+fn moved_into_helper() {
+    assert_eq!(d(), 1);
+    assert_eq!(e(), 1);
+}
+#[test]
+fn weaker() {
+    assert_eq!(f(), 1);
+}
+#[test]
+fn ignored() {}
+#[test]
+fn attribute() {}
+fn helper() {
+    assert!(g());
+}
+
+#[test]
+fn goes_through_cases() {
+    for n in [1, 2, 3] {
+        assert_eq!(f(n), n);
+    }
+}

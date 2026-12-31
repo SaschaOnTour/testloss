@@ -1,0 +1,37 @@
+[graph]
+all-features = true
+# What the program is built for. For WebAssembly the graph would hold crates that are in no build.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Unicode-DFS-2016", "Unlicense", "MPL-2.0", "Zlib"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# testloss needs no network when it runs, so nothing that opens a connection is let in.
+deny = [
+    { crate = "reqwest" },
+    { crate = "ureq" },
+    { crate = "hyper" },
+    { crate = "curl" },
+    { crate = "native-tls" },
+    { crate = "rustls" },
+    { crate = "tokio" },
+    { crate = "socket2" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

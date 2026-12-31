@@ -1,0 +1,13 @@
+---
+source: tests/it/output.rs
+expression: "printed(&repo, &[\"--base\", \"HEAD\"])"
+---
+HEAD ([commit]) against the working tree
+compared, and nothing else (old → new):
+  Rust: 1 → 1 files, 1 → 1 tests, 1 → 1 tests and asserting helpers together
+  Python: 0 → 0 files, 0 → 0 tests, 0 → 0 tests and asserting helpers together
+  Shell: 0 → 0 files, 0 → 0 tests, 0 → 0 tests and asserting helpers together
+  snapshots: 0 → 0
+  test data: 0 → 0 files
+
+test vanished: 0, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 0, weaker assertions: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0

@@ -1,0 +1,298 @@
+---
+source: tests/it/output.rs
+expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json\"])"
+---
+{
+  "schema": 1,
+  "base": {
+    "revision": "HEAD",
+    "commit": "[commit]"
+  },
+  "compared": {
+    "languages": {
+      "rust": {
+        "files": {
+          "before": 1,
+          "after": 1
+        },
+        "functions": {
+          "before": 10,
+          "after": 7
+        },
+        "tests": {
+          "before": 9,
+          "after": 6
+        }
+      },
+      "python": {
+        "files": {
+          "before": 0,
+          "after": 0
+        },
+        "functions": {
+          "before": 0,
+          "after": 0
+        },
+        "tests": {
+          "before": 0,
+          "after": 0
+        }
+      },
+      "shell": {
+        "files": {
+          "before": 0,
+          "after": 0
+        },
+        "functions": {
+          "before": 0,
+          "after": 0
+        },
+        "tests": {
+          "before": 0,
+          "after": 0
+        }
+      }
+    },
+    "snapshots": {
+      "before": 2,
+      "after": 1
+    },
+    "data_files": {
+      "before": 2,
+      "after": 1
+    }
+  },
+  "notices": [
+    "testloss.toml is not the one of the older revision"
+  ],
+  "findings": [
+    {
+      "file": "a.snap",
+      "line": null,
+      "kind": "snapshot_changed",
+      "revision": "new",
+      "language": null,
+      "name": null,
+      "count": null
+    },
+    {
+      "file": "b.snap",
+      "line": null,
+      "kind": "snapshot_deleted",
+      "revision": "old",
+      "language": null,
+      "name": null,
+      "count": null
+    },
+    {
+      "file": "data/a.txt",
+      "line": null,
+      "kind": "data_shortened",
+      "revision": "new",
+      "language": null,
+      "name": null,
+      "count": {
+        "unit": "lines",
+        "before": 3,
+        "after": 2
+      }
+    },
+    {
+      "file": "data/b.txt",
+      "line": null,
+      "kind": "data_deleted",
+      "revision": "old",
+      "language": null,
+      "name": null,
+      "count": null
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 2,
+      "kind": "test_vanished",
+      "revision": "old",
+      "language": "rust",
+      "name": "gone",
+      "count": {
+        "unit": "tests",
+        "before": 1,
+        "after": 0
+      }
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 11,
+      "kind": "test_vanished",
+      "revision": "old",
+      "language": "rust",
+      "name": "twice",
+      "count": {
+        "unit": "tests",
+        "before": 2,
+        "after": 1
+      }
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 13,
+      "kind": "should_panic_lost",
+      "revision": "new",
+      "language": "rust",
+      "name": "moved_into_helper",
+      "count": null
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 13,
+      "kind": "fewer_assertions",
+      "revision": "new",
+      "language": "rust",
+      "name": "moved_into_helper",
+      "count": {
+        "unit": "assertions",
+        "before": 2,
+        "after": 0
+      },
+      "new_helpers": [
+        {
+          "name": "check",
+          "file": "src/lib.rs",
+          "line": 9,
+          "assertions": 1
+        }
+      ]
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 17,
+      "kind": "weaker_assertions",
+      "revision": "new",
+      "language": "rust",
+      "name": "weaker",
+      "count": {
+        "unit": "comparisons",
+        "before": 1,
+        "after": 0
+      }
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 22,
+      "kind": "test_ignored",
+      "revision": "new",
+      "language": "rust",
+      "name": "ignored",
+      "count": null
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 23,
+      "kind": "test_attribute_lost",
+      "revision": "new",
+      "language": "rust",
+      "name": "attribute",
+      "count": null
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 26,
+      "kind": "fewer_cases",
+      "revision": "new",
+      "language": "rust",
+      "name": "goes_through_cases",
+      "count": {
+        "unit": "cases",
+        "before": 3,
+        "after": 2
+      }
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 33,
+      "kind": "helper_vanished",
+      "revision": "old",
+      "language": "rust",
+      "name": "helper",
+      "count": {
+        "unit": "assertions",
+        "before": 1,
+        "after": 0
+      }
+    }
+  ],
+  "renamed": [
+    {
+      "from": {
+        "file": "src/lib.rs",
+        "line": 16,
+        "name": "old_name"
+      },
+      "to": {
+        "file": "src/lib.rs",
+        "line": 6,
+        "name": "new_name"
+      }
+    }
+  ],
+  "counts": {
+    "findings": {
+      "test_vanished": 2,
+      "helper_vanished": 1,
+      "test_attribute_lost": 1,
+      "test_ignored": 1,
+      "should_panic_lost": 1,
+      "fewer_assertions": 1,
+      "weaker_assertions": 1,
+      "fewer_cases": 1,
+      "snapshot_deleted": 1,
+      "snapshot_changed": 1,
+      "data_deleted": 1,
+      "data_shortened": 1
+    },
+    "by_language": {
+      "rust": {
+        "test_vanished": 2,
+        "helper_vanished": 1,
+        "test_attribute_lost": 1,
+        "test_ignored": 1,
+        "should_panic_lost": 1,
+        "fewer_assertions": 1,
+        "weaker_assertions": 1,
+        "fewer_cases": 1,
+        "snapshot_deleted": 0,
+        "snapshot_changed": 0,
+        "data_deleted": 0,
+        "data_shortened": 0
+      },
+      "python": {
+        "test_vanished": 0,
+        "helper_vanished": 0,
+        "test_attribute_lost": 0,
+        "test_ignored": 0,
+        "should_panic_lost": 0,
+        "fewer_assertions": 0,
+        "weaker_assertions": 0,
+        "fewer_cases": 0,
+        "snapshot_deleted": 0,
+        "snapshot_changed": 0,
+        "data_deleted": 0,
+        "data_shortened": 0
+      },
+      "shell": {
+        "test_vanished": 0,
+        "helper_vanished": 0,
+        "test_attribute_lost": 0,
+        "test_ignored": 0,
+        "should_panic_lost": 0,
+        "fewer_assertions": 0,
+        "weaker_assertions": 0,
+        "fewer_cases": 0,
+        "snapshot_deleted": 0,
+        "snapshot_changed": 0,
+        "data_deleted": 0,
+        "data_shortened": 0
+      }
+    },
+    "renamed": 1
+  }
+}

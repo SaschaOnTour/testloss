@@ -1,0 +1,198 @@
+//! Reads both trees, compares them and puts the report together.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::domain::compare::{Comparison, compare};
+use crate::domain::files::{self, File};
+use crate::domain::finding::{Base, Compared, Counts, Finding, Read, Rename, Report, Sizes};
+use crate::domain::function::Function;
+use crate::domain::language::Language;
+use crate::ports::path_rules::{PathRules, Unused};
+use crate::ports::repository::{Repository, RepositoryError, Trees};
+use crate::ports::source_reader::{Reading, SourceReader, Unreadable};
+
+/// What a check works with.
+pub(crate) struct Check<'a> {
+    pub(crate) repository: &'a dyn Repository,
+    pub(crate) reading: &'a dyn Reading,
+    /// One reader for each language that is compared.
+    pub(crate) readers: &'a [(Language, &'a dyn SourceReader)],
+    pub(crate) rules: &'a dyn PathRules,
+    /// Where the repository keeps its own configuration, if that is the one in use.
+    pub(crate) settings_file: Option<&'a str>,
+}
+
+/// Why there is no report.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CheckError {
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    #[error("{}", unreadable(.tree, .files))]
+    Unreadable {
+        tree: String,
+        files: Vec<Unreadable>,
+    },
+}
+
+fn unreadable(tree: &str, files: &[Unreadable]) -> String {
+    let files: Vec<_> = files.iter().map(|file| format!("\n  {file}")).collect();
+    format!("cannot read these files in {tree}:{}", files.concat())
+}
+
+/// The files of one sort in both trees.
+struct Sort<'a> {
+    before: Vec<&'a File>,
+    after: Vec<&'a File>,
+}
+
+impl<'a> Sort<'a> {
+    fn of(trees: &'a Trees, belongs: impl Fn(&str) -> bool) -> Self {
+        let only = |files: &'a [File]| files.iter().filter(|f| belongs(&f.path)).collect();
+        Self {
+            before: only(&trees.before),
+            after: only(&trees.after),
+        }
+    }
+
+    fn sizes(&self) -> Sizes {
+        Sizes {
+            before: self.before.len(),
+            after: self.after.len(),
+        }
+    }
+}
+
+/// What the comparison of all languages came to.
+#[derive(Default)]
+struct Compilation {
+    languages: BTreeMap<Language, Read>,
+    findings: Vec<Finding>,
+    renamed: Vec<Rename>,
+    /// The calls of helpers in both trees, as file and helper.
+    calls: BTreeSet<(String, String)>,
+}
+
+impl Compilation {
+    fn add(&mut self, language: Language, files: Sizes, comparison: Comparison) {
+        let read = Read {
+            files,
+            functions: comparison.functions,
+            tests: comparison.tests,
+        };
+        self.languages.insert(language, read);
+        let findings = comparison.findings.into_iter();
+        self.findings.extend(findings.map(|finding| Finding {
+            language: Some(language),
+            ..finding
+        }));
+        self.renamed.extend(comparison.renamed);
+    }
+}
+
+impl Check<'_> {
+    /// Compares `revision` with the working tree.
+    pub(crate) fn run(&self, revision: &str) -> Result<Report, CheckError> {
+        let trees = self.trees(revision)?;
+        let snapshots = Sort::of(&trees, |path| self.rules.is_snapshot(path));
+        let data = Sort::of(&trees, |path| self.rules.is_test_data(path));
+        let Compilation {
+            languages,
+            findings,
+            renamed,
+            calls,
+        } = self.languages(&trees, revision)?;
+        let lost_snapshots = files::snapshots(&snapshots.before, &snapshots.after);
+        let lost_data = files::data(&data.before, &data.after);
+        let findings = findings.into_iter().chain(lost_snapshots).chain(lost_data);
+        let (findings, renamed) = (sorted(findings), sorted(renamed));
+        Ok(Report {
+            base: Base {
+                revision: revision.to_owned(),
+                commit: trees.commit.clone(),
+            },
+            notices: self.notices(&trees, &calls),
+            counts: Counts::of(&findings, &renamed, languages.keys().copied()),
+            compared: Compared {
+                languages,
+                snapshots: snapshots.sizes(),
+                data_files: data.sizes(),
+            },
+            findings,
+            renamed,
+        })
+    }
+
+    /// Compares each language for itself, so a test in one never stands for a test in another.
+    fn languages(&self, trees: &Trees, revision: &str) -> Result<Compilation, CheckError> {
+        let mut all = Compilation::default();
+        for (language, reader) in self.readers {
+            let files = Sort::of(trees, |path| self.rules.language(path) == Some(*language));
+            let read = |files, tree: &str| {
+                let functions = self.reading.all(*reader, files);
+                functions.map_err(|files| CheckError::Unreadable {
+                    tree: tree.to_owned(),
+                    files,
+                })
+            };
+            let before = read(&files.before, revision)?;
+            let after = read(&files.after, "the working tree")?;
+            all.add(*language, files.sizes(), compare(&before, &after));
+            all.calls
+                .extend(before.iter().chain(&after).filter_map(call));
+        }
+        Ok(all)
+    }
+
+    fn trees(&self, revision: &str) -> Result<Trees, RepositoryError> {
+        let wanted = |path: &str| {
+            self.rules.language(path).is_some()
+                || self.rules.is_snapshot(path)
+                || self.rules.is_test_data(path)
+                || self.settings_file == Some(path)
+        };
+        self.repository.trees(revision, &wanted)
+    }
+
+    /// A change that loosens the configuration would otherwise hide its own losses (INV-9).
+    /// What it names in vain may be misspelled, and then something was not compared.
+    fn notices(&self, trees: &Trees, calls: &BTreeSet<(String, String)>) -> Vec<String> {
+        let changed = |file: &&str| {
+            let settings = Sort::of(trees, |path| path == *file);
+            settings.before != settings.after
+        };
+        let file = self.settings_file.filter(changed);
+        let changed = file.map(|file| format!("{file} is not the one of the older revision"));
+        let calls: Vec<_> = calls
+            .iter()
+            .map(|(f, h)| (f.as_str(), h.as_str()))
+            .collect();
+        let unused = self.rules.unused(&trees.paths, &calls);
+        changed
+            .into_iter()
+            .chain(unused.iter().map(in_vain))
+            .collect()
+    }
+}
+
+fn in_vain(unused: &Unused) -> String {
+    match unused {
+        Unused::Pattern(pattern) => {
+            format!("the configured pattern {pattern} matches no file in either tree")
+        }
+        Unused::Helper { name, pattern } => {
+            format!("the configured helper {name} is called nowhere in {pattern} in either tree")
+        }
+    }
+}
+
+/// The file and the helper, if this is the call of one.
+fn call(function: &Function) -> Option<(String, String)> {
+    let helper = function.words.first()?;
+    Some((function.place.file.clone(), helper.clone()))
+}
+
+fn sorted<T: Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut items: Vec<_> = items.into_iter().collect();
+    items.sort();
+    items
+}

@@ -1,0 +1,68 @@
+[package]
+name = "testloss"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+description = "Lists the tests and assertions a change has lost, by comparing whole tests by name, for Rust, Python and shell"
+license = "MIT"
+repository = "https://github.com/SaschaOnTour/testloss"
+authors = ["Sascha"]
+keywords = ["testing", "review", "assertions", "regression", "ci"]
+categories = ["development-tools::testing", "command-line-utilities"]
+readme = "README.md"
+include = ["/src/**", "!/src/**/tests/**", "!/src/**/proofs.rs", "!/src/fuzzing/**", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+
+[dependencies]
+contracts = "0.6.11"
+brush-parser = "0.5"
+clap = { version = "4.6", features = ["derive"] }
+globset = "0.4.22"
+proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
+rayon = "1.12"
+# What Ruff reads Python with. Each of its releases may change the interface, so the version is fixed.
+ruff_python_ast = "=0.0.25"
+ruff_python_codegen = "=0.0.25"
+ruff_python_parser = "=0.0.25"
+ruff_source_file = "=0.0.25"
+ruff_text_size = "=0.0.25"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Only the check whether a file is Rust; what it holds is read from the tokens.
+syn = { version = "3", default-features = false, features = ["full", "parsing"] }
+thiserror = "2"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
+
+[dev-dependencies]
+insta = "1.49"
+proptest = "1.12"
+serde_json = "1"
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(kani)"] }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+# A dropped error or result looks like "no finding".
+let_underscore_must_use = "warn"
+map_err_ignore = "warn"
+unused_result_ok = "warn"
+module_name_repetitions = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

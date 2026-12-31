@@ -1,0 +1,149 @@
+//! The command line: wires the adapters together and turns the result into an exit code.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, ValueEnum};
+
+use crate::adapters::git::GitRepository;
+use crate::adapters::python_source::PythonReader;
+use crate::adapters::report::{json, text};
+use crate::adapters::rust_source::{RustReader, Vocabulary};
+use crate::adapters::settings::{DEFAULT_FILE, Settings, SettingsError};
+use crate::adapters::shell_source::ShellReader;
+use crate::adapters::side_by_side::SideBySide;
+use crate::app::check::{Check, CheckError};
+use crate::domain::finding::Report;
+use crate::domain::language::Language;
+use crate::ports::repository::RepositoryError;
+
+const FOUND: u8 = 1;
+const FAILED: u8 = 2;
+
+/// List the tests and assertions lost between a git revision and the working tree
+#[derive(Debug, Parser)]
+#[command(version, after_help = "Exit code: 0 no findings, 1 findings, 2 error")]
+struct Arguments {
+    /// The older revision, as git names it
+    #[arg(long, value_name = "REV")]
+    base: String,
+
+    /// What to print
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
+
+    /// The configuration file [default: testloss.toml at the top of the repository, if there]
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// A folder of the repository
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    repo: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
+/// Why the program ends without a report.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    #[error(transparent)]
+    Check(#[from] CheckError),
+    #[error("cannot start the threads that read the files: {0}")]
+    Threads(#[from] rayon::ThreadPoolBuildError),
+    #[error("cannot write the report as JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("cannot print the report: {0}")]
+    Output(#[from] io::Error),
+}
+
+/// Runs the program with the arguments of the process.
+pub fn run() -> ExitCode {
+    let arguments = Arguments::parse();
+    // Even a fault of the program itself must not look like findings, or like none (INV-6).
+    let outcome = std::panic::catch_unwind(|| report(&arguments));
+    exit_code(outcome.unwrap_or(Outcome::Failed))
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    NothingLost,
+    Losses,
+    Failed,
+}
+
+/// Only a report without findings is a success (INV-6).
+fn exit_code(outcome: Outcome) -> ExitCode {
+    match outcome {
+        Outcome::NothingLost => ExitCode::SUCCESS,
+        Outcome::Losses => ExitCode::from(FOUND),
+        Outcome::Failed => ExitCode::from(FAILED),
+    }
+}
+
+fn report(arguments: &Arguments) -> Outcome {
+    match check(arguments).and_then(|report| print(&report, arguments.format)) {
+        Ok(0) => Outcome::NothingLost,
+        Ok(_) => Outcome::Losses,
+        Err(failure) => {
+            eprintln!("testloss: {failure}");
+            Outcome::Failed
+        }
+    }
+}
+
+fn check(arguments: &Arguments) -> Result<Report, Failure> {
+    let repository = GitRepository::open(&arguments.repo)?;
+    let settings = settings(arguments, repository.root())?;
+    let rust = RustReader {
+        vocabulary: Vocabulary {
+            test_attributes: settings.test_attributes.clone(),
+            assertions: settings.assertions.clone(),
+        },
+    };
+    let python = PythonReader {
+        assertions: settings.assertions.clone(),
+    };
+    let shell = ShellReader {
+        assertions: settings.assertions.clone(),
+        names: &settings,
+    };
+    let check = Check {
+        repository: &repository,
+        reading: &SideBySide::new()?,
+        readers: &[
+            (Language::Rust, &rust),
+            (Language::Python, &python),
+            (Language::Shell, &shell),
+        ],
+        rules: &settings,
+        settings_file: arguments.config.is_none().then_some(DEFAULT_FILE),
+    };
+    Ok(check.run(&arguments.base)?)
+}
+
+fn settings(arguments: &Arguments, root: &Path) -> Result<Settings, SettingsError> {
+    match &arguments.config {
+        Some(file) => Settings::load(file),
+        None => Settings::load_default(root),
+    }
+}
+
+/// Prints the report and returns how many findings it holds.
+fn print(report: &Report, format: Format) -> Result<usize, Failure> {
+    let text = match format {
+        Format::Text => text::render(report),
+        Format::Json => json::render(report)?,
+    };
+    io::stdout().write_all(text.as_bytes())?;
+    Ok(report.findings.len())
+}

@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy", "rust-docs", "llvm-tools", "rust-src"]
+profile = "minimal"

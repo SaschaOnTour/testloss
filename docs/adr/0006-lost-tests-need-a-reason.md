@@ -1,0 +1,27 @@
+# 6. A lost test needs a reason, and the review checks it
+
+Enforced by: `scripts/gate.sh` (`scripts/lost_tests.py`), `scripts/lost_tests_test.py` (`test_a_loss_without_a_reason_is_a_fault`)
+
+## Context
+
+`testloss` cannot know whether a loss was meant, and has no comment that silences a finding. A gate
+that only shows the losses stays green, and what is green is not read. A gate that is red at every
+loss could never let a test go.
+
+## Decision
+
+The gate asks for a reason for each loss, in `docs/lost-tests.md`. Only entries that the change adds
+count, each for one loss with its counts, and one that fits no loss is red as well. So nothing can
+be allowed in advance, and the file needs no cleaning up. A change of `testloss.toml` needs a reason
+too, since it can take files out of the comparison.
+
+The file belongs to the gate. `testloss` does not read it, and its report always shows every loss.
+
+## Consequences
+
+An agent can write a reason that is not true. The gate makes the loss visible, in one place of the
+diff, and the review has to check the claim against the code. That holds only if someone other than
+the writer reviews.
+
+A snapshot or a data file has no counts for what changed in it, so one entry covers every change of
+that file within the same change.

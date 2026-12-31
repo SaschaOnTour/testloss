@@ -1,0 +1,13 @@
+{
+  "name": "ridx",
+  "version": "1.0.0",
+  "description": "ridx as the language server for Rust",
+  "lspServers": {
+    "ridx": {
+      "command": "ridx",
+      "args": ["lsp"],
+      "extensionToLanguage": { ".rs": "rust" },
+      "initializationOptions": { "checkOnSave": false }
+    }
+  }
+}

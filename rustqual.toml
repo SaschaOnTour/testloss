@@ -1,0 +1,272 @@
+# The architecture of testloss, checked by rustqual in the gate and in CI.
+# The reasons behind it stand in docs/adr/0002-layers.md.
+
+# Copies of source files that scripts/fuzz.sh makes; git ignores them.
+exclude_files = ["fuzz/corpus/**"]
+
+# An allowance needs the owner's word, so none is expected here.
+max_suppression_ratio = 0.0
+
+[complexity]
+enabled = true
+allow_expect = false
+
+[duplicates]
+enabled = true
+
+[boilerplate]
+enabled = true
+
+[srp]
+enabled = true
+
+[coupling]
+enabled = true
+
+[structural]
+enabled = true
+
+[test_quality]
+enabled = true
+
+[architecture]
+enabled = true
+
+# ── Layers, from the inside out ──────────────────────────────────────────
+
+[architecture.layers]
+order = ["domain", "ports", "application", "adapters"]
+unmatched_behavior = "strict_error"
+
+[architecture.layers.domain]
+paths = ["src/domain/**"]
+
+[architecture.layers.ports]
+paths = ["src/ports/**"]
+
+[architecture.layers.application]
+paths = ["src/app/**"]
+
+[architecture.layers.adapters]
+paths = ["src/adapters/**"]
+
+# The composition root may know everything, since it puts the parts together.
+[architecture.reexport_points]
+paths = ["src/lib.rs", "src/main.rs", "src/fuzzing/**", "fuzz/fuzz_targets/**", "src/adapters/mod.rs", "src/cli/**", "tests/**"]
+
+# ── Forbidden edges ──────────────────────────────────────────────────────
+
+[[architecture.forbidden]]
+from = "src/adapters/**"
+to = "src/app/**"
+reason = "An adapter fulfils a port and does not know who asks"
+
+[[architecture.forbidden]]
+from = "src/adapters/git/**"
+to = "src/adapters/**"
+except = ["src/adapters/git/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/rust_source/**"
+to = "src/adapters/**"
+except = ["src/adapters/rust_source/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/settings/**"
+to = "src/adapters/**"
+except = ["src/adapters/settings/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/python_source/**"
+to = "src/adapters/**"
+except = ["src/adapters/python_source/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/shell_source/**"
+to = "src/adapters/**"
+except = ["src/adapters/shell_source/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/side_by_side/**"
+to = "src/adapters/**"
+except = ["src/adapters/side_by_side/**"]
+reason = "Adapters do not know each other"
+
+[[architecture.forbidden]]
+from = "src/adapters/report/**"
+to = "src/adapters/**"
+except = ["src/adapters/report/**"]
+reason = "Adapters do not know each other"
+
+# ── What the build order promises ────────────────────────────────────────
+
+[[architecture.pattern]]
+name = "only_git_is_started"
+forbid_path_prefix = ["std::process::Command", "std::process::Stdio", "std::process::Child"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/git/command.rs", "**/tests/**"]
+reason = "The only program testloss starts is git, and it does so in one place"
+
+[[architecture.pattern]]
+name = "no_network"
+forbid_path_prefix = ["std::net::", "std::os::unix::net::", "tokio::", "reqwest::", "ureq::", "hyper::"]
+forbidden_in = ["src/**"]
+reason = "testloss needs no network when it runs"
+
+[[architecture.pattern]]
+name = "files_only_in_two_adapters"
+forbid_path_prefix = ["std::fs"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/git/**", "src/adapters/settings/**", "**/tests/**"]
+reason = "Only the working tree and the configuration are read from disk"
+
+[[architecture.pattern]]
+name = "nothing_is_written"
+forbid_path_prefix = [
+    "std::fs::write",
+    "std::fs::File",
+    "std::fs::OpenOptions",
+    "std::fs::remove_file",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::rename",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+]
+forbidden_in = ["src/**"]
+except = ["**/tests/**"]
+reason = "testloss only reads"
+
+# ── Where each dependency belongs ────────────────────────────────────────
+
+[[architecture.pattern]]
+name = "parser_only_in_its_adapter"
+forbid_path_prefix = ["syn::", "proc_macro2::"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/rust_source/**"]
+reason = "The parser can be exchanged without touching what a loss is"
+
+[[architecture.pattern]]
+name = "python_parser_only_in_its_adapter"
+forbid_path_prefix = ["ruff_python_ast::", "ruff_python_parser::", "ruff_python_codegen::", "ruff_source_file::", "ruff_text_size::"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/python_source/**"]
+reason = "The parser can be exchanged without touching what a loss is"
+
+[[architecture.pattern]]
+name = "shell_parser_only_in_its_adapter"
+forbid_path_prefix = ["brush_parser::"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/shell_source/**"]
+reason = "The parser can be exchanged without touching what a loss is"
+
+[[architecture.pattern]]
+name = "configuration_format_only_in_its_adapter"
+forbid_path_prefix = ["toml::", "globset::"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/settings/**"]
+reason = "How the configuration is written concerns nobody else"
+
+[[architecture.pattern]]
+name = "json_only_in_report"
+forbid_path_prefix = ["serde_json::"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/report/**", "src/cli/**", "**/tests/**"]
+reason = "Derives may stand at the types, writing JSON is the report's work"
+
+[[architecture.pattern]]
+name = "threads_only_in_adapters"
+forbid_path_prefix = ["rayon::", "std::thread"]
+forbidden_in = ["src/**"]
+except = ["src/adapters/side_by_side/**", "src/adapters/git/**", "src/cli/**"]
+reason = "What is done side by side is a matter of the adapter"
+
+[[architecture.pattern]]
+name = "clap_only_in_composition_root"
+forbid_path_prefix = ["clap::"]
+forbidden_in = ["src/**"]
+except = ["src/cli/**"]
+reason = "Reading the command line is wiring"
+
+[[architecture.pattern]]
+name = "no_glob_imports"
+forbid_glob_import = true
+forbidden_in = ["src/domain/**", "src/ports/**", "src/app/**"]
+except = ["**/tests/**"]
+reason = "A glob hides which layer a name comes from"
+
+# ── Failure safety ───────────────────────────────────────────────────────
+
+[[architecture.pattern]]
+name = "no_panic_helpers_in_production"
+forbid_method_call = ["unwrap", "expect"]
+forbidden_in = ["src/**"]
+except = ["**/tests/**"]
+reason = "A failure is an error with its cause and exit code 2, not a panic"
+
+[[architecture.pattern]]
+name = "no_panic_macros_in_production"
+forbid_macro_call = ["panic", "todo", "unimplemented", "unreachable"]
+forbidden_in = ["src/**"]
+except = ["**/tests/**"]
+reason = "A failure is an error with its cause and exit code 2, not a panic"
+
+[[architecture.pattern]]
+name = "no_output_outside_the_command_line"
+forbid_macro_call = ["println", "print", "eprintln", "eprint", "dbg"]
+forbidden_in = ["src/**"]
+except = ["src/cli/**", "**/tests/**"]
+reason = "Everything else returns what there is to say"
+
+[[architecture.pattern]]
+name = "no_boxed_error"
+forbid_path_prefix = ["Box<dyn std::error::Error", "Box<dyn Error", "anyhow::"]
+forbidden_in = ["src/**"]
+except = ["**/tests/**"]
+reason = "Errors have types, so none is swallowed unseen"
+
+[[architecture.pattern]]
+name = "no_unsafe"
+forbid_item_kind = ["unsafe_fn", "unsafe_impl", "extern_c_block"]
+forbidden_in = ["src/**"]
+reason = "Nothing here needs it"
+
+# ── Where tests stand ────────────────────────────────────────────────────
+
+[[architecture.pattern]]
+name = "no_inline_cfg_test_module"
+forbid_item_kind = ["inline_cfg_test_module"]
+forbidden_in = ["src/**"]
+reason = "Tests stand in tests/ beside the module, so a file's length is that of its code"
+
+[[architecture.pattern]]
+name = "no_top_level_cfg_test_item"
+forbid_item_kind = ["top_level_cfg_test_item"]
+forbidden_in = ["src/**"]
+reason = "What only tests need stands with the tests"
+
+# ── Ports ────────────────────────────────────────────────────────────────
+
+[[architecture.trait_contract]]
+name = "port_traits"
+scope = "src/ports/**"
+receiver_may_be = ["shared_ref"]
+forbidden_return_type_contains = ["anyhow::", "Box<dyn"]
+forbidden_error_variant_contains = [
+    "syn::",
+    "proc_macro2::",
+    "ruff_",
+    "brush_parser::",
+    "toml::",
+    "serde_json::",
+    "globset::",
+    "std::process::",
+    "std::io::",
+]
+must_be_object_safe = true
+required_supertraits_contain = ["Send", "Sync"]
