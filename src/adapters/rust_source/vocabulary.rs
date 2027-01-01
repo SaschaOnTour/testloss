@@ -3,7 +3,7 @@
 use proc_macro2::{Group, TokenTree};
 
 use super::flow::truth;
-use super::items::is_punct;
+use super::tokens::is_punct;
 use crate::domain::choice::Ways;
 use crate::domain::function::Says;
 

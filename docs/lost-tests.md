@@ -31,6 +31,8 @@ does not hold is a finding that stops the change.
 ## Corrections
 
 - `a_report_as_json.snap`: of what was renamed each has a `language` too, and not only a `role` more.
+- `a_report_as_json.snap`, with the function whose contract lost a condition: every list of counts has a line
+  `weaker_contract` more, also where it is 0.
 - `an_assertion_about_constants_checks_nothing`: its 14 cases stand there with 16 more, not 15.
 
 ## Entries

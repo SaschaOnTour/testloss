@@ -1,6 +1,6 @@
 # 9. A contract is compared condition by condition
 
-Enforced by: `src/cli/tests/contracts.rs` (`a_contract_that_says_less_is_reported_with_what_changed`), `src/cli/tests/property/contracts.rs` (`a_contract_is_weaker_where_a_condition_is_gone_or_a_duty_of_the_caller_is_new`), `scripts/lost_tests.py` (`contract`)
+Enforced by: `src/cli/tests/contracts/mod.rs` (`a_contract_that_says_less_is_reported_with_what_changed`), `src/cli/tests/property/contracts.rs` (`a_contract_is_weaker_where_a_condition_is_gone_or_a_duty_of_the_caller_is_new`), `scripts/lost_tests.py` (`contract`)
 
 ## Context
 
@@ -18,8 +18,12 @@ Whether one condition asks for more than another cannot be told in general.
 - A function without a body, as in a trait, can have a contract too, but is never a test.
 - A condition that is gone is a loss, also one of `requires`: a function may well be right for more than
   before, but a check that was there is made no more, and the finding is a question and no verdict.
-- A condition that is checked in fewer builds is a loss: `ensures` that became `debug_ensures`, and more so
-  `test_ensures`. Under `cfg_attr` or from `kani` it counts as checked in some builds.
+- A condition has to be checked wherever it was. `ensures` is checked everywhere, `debug_ensures` in debug builds
+  and so in tests, `test_ensures` in tests. Where it is checked under another `cfg_attr`, or with `kani`, makes up
+  for no other place.
+- A method belongs to what its `impl` or `trait` is for, as a function does to its module. Otherwise a namesake of
+  another type, often with the same body, would take its place. An `#[invariant]` at an `impl` is one of each
+  method with `self`, as `contracts` has it.
 - A new `requires` is a loss, since callers have to see to more. A new `ensures` or `invariant` is none.
 - A condition that was changed is one that is gone and one that is new. The report shows both as they stand
   in the file.

@@ -5,7 +5,7 @@ use crate::domain::contract::{Checked, Clause, Duty, are_shown_in, asks_for_less
 use crate::domain::function::Function;
 use crate::domain::pairing::Pair;
 
-use Checked::{Everywhere, InSomeBuilds, OnlyInTests};
+use Checked::{Everywhere, InDebugBuilds, InTests};
 use Duty::{Both, Caller, Function as Own};
 
 fn with(contract: &[Clause]) -> Function {
@@ -24,17 +24,21 @@ fn is_less(before: &[Clause], after: &[Clause]) -> bool {
     })
 }
 
+/// For each place those that check all that is checked there.
 #[test]
 fn a_condition_has_to_stay_wherever_it_was_checked() {
+    let [x, y] = ["x", "y"].map(|one| Checked::Where(one.to_owned()));
+    let places = [Everywhere, InDebugBuilds, InTests, x, y];
+    let enough: [&[usize]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 3], &[0, 4]];
     for duty in [Caller, Own, Both] {
-        let checked = [Everywhere, InSomeBuilds, OnlyInTests].map(|one| clause(duty, "x", one));
-        for (index, one) in checked.iter().enumerate() {
+        let checked = places.each_ref().map(|one| clause(duty, "x", one.clone()));
+        for (one, enough) in checked.iter().zip(enough) {
             assert!(is_less(std::slice::from_ref(one), &[]), "{one:?}");
-            for (other_index, other) in checked.iter().enumerate() {
+            for (index, other) in checked.iter().enumerate() {
                 let (one, other) = (std::slice::from_ref(one), std::slice::from_ref(other));
                 assert_eq!(
                     is_less(one, other),
-                    other_index > index,
+                    !enough.contains(&index),
                     "{one:?} {other:?}"
                 );
             }
@@ -44,7 +48,7 @@ fn a_condition_has_to_stay_wherever_it_was_checked() {
 
 #[test]
 fn only_what_is_asked_of_the_caller_may_not_be_added() {
-    let new = |duty| is_less(&[], &[clause(duty, "x", OnlyInTests)]);
+    let new = |duty| is_less(&[], &[clause(duty, "x", InTests)]);
     assert!(new(Caller));
     assert!(!new(Own));
     assert!(!new(Both));

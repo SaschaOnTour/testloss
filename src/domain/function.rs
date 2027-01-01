@@ -50,7 +50,7 @@ pub(crate) type Table = Vec<String>;
 pub(crate) struct Function {
     pub(crate) name: String,
     pub(crate) place: Place,
-    /// The inline modules around it, outermost first.
+    /// What it stands in, outermost first: inline modules, classes, and what an `impl` or `trait` is for.
     pub(crate) modules: Vec<String>,
     /// By its attribute, by standing in `proptest!`, by its name, or as the call of a helper that
     /// the configuration names.

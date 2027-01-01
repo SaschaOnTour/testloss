@@ -7,8 +7,8 @@ use std::iter::once;
 
 use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 
-use super::items::{group, is_punct};
 use super::text::normalised;
+use super::tokens::{group, is_punct};
 use crate::domain::choice::Ways;
 use crate::domain::function::Ignored;
 

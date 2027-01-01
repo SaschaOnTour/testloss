@@ -1,5 +1,7 @@
 //! Contracts that hold a function to less, or ask more of whoever calls it (INV-14).
 
+mod builds;
+
 use super::support::Repo;
 
 const NONE: [&str; 0] = [];
@@ -30,6 +32,21 @@ fn changed(before: &str, after: &str) -> Vec<String> {
 type Case<'a> = (&'a str, &'a str, &'a [&'a str]);
 
 const WEAKER: &[Case] = &[
+    ("#[ensures{ret > x}]", "", &["gone: ensures(ret > x)"]),
+    // It is shown as it stands there, but for comments and the ends of lines.
+    (
+        "#[ensures(ret != \"a  b\" || // why\n    c.d( 1 ))]",
+        "#[ensures(ret != \"a b\" || c.d( 1 ))]",
+        &[
+            "gone: ensures(ret != \"a  b\" || c.d( 1 ))",
+            "new: ensures(ret != \"a b\" || c.d( 1 ))",
+        ],
+    ),
+    (
+        "#[ensures(ret != \"a\nb\")]",
+        "",
+        &["gone: ensures(ret != \"a\\nb\")"],
+    ),
     // What stands there twice is gone once.
     (
         "#[ensures(ret>x)]\n#[ensures(ret > x && a)]",
@@ -97,43 +114,6 @@ fn a_contract_that_says_less_is_reported_with_what_changed() {
     }
 }
 
-/// Where it is checked less often, it says the same and holds the program to less.
-const CHECKED_LESS: &[Case] = &[
-    (
-        "#[ensures(a)]",
-        "#[debug_ensures(a)]",
-        &["gone: ensures(a)", "new: debug_ensures(a)"],
-    ),
-    (
-        "#[contracts::requires(a)]",
-        "#[contracts::test_requires(a)]",
-        &["gone: requires(a)", "new: test_requires(a)"],
-    ),
-    (
-        "#[debug_invariant(a)]",
-        "#[test_invariant(a)]",
-        &["gone: debug_invariant(a)", "new: test_invariant(a)"],
-    ),
-    (
-        "#[ensures(a)]",
-        "#[cfg_attr(test, ensures(a))]",
-        &["gone: ensures(a)", "new: cfg_attr(…, ensures(a))"],
-    ),
-    (
-        "#[ensures(a)]",
-        "#[kani::ensures(a)]",
-        &["gone: ensures(a)", "new: kani::ensures(a)"],
-    ),
-];
-
-#[test]
-fn a_contract_that_is_checked_in_fewer_builds_is_reported() {
-    for (before, after, expected) in CHECKED_LESS {
-        assert_eq!(changed(before, after), *expected, "{before} {after}");
-        assert_eq!(changed(after, before), NONE, "{after} {before}");
-    }
-}
-
 /// What says as much as before, or more.
 const AS_STRONG: &[(&str, &str)] = &[
     ("", "#[ensures(a)]"),
@@ -156,6 +136,13 @@ const AS_STRONG: &[(&str, &str)] = &[
     ),
     ("#[ensures(x -> a, \"why\")]", "#[ensures(\n    x -> a,\n)]"),
     ("#[kani::ensures(|r| a)]", "#[kani::ensures(|r| b && a)]"),
+    ("#[cfg_attr(test, ensures(a))]", "#[test_ensures(a)]"),
+    ("#[test_ensures(a)]", "#[cfg_attr(test, ensures(a))]"),
+    (
+        "#[cfg_attr(debug_assertions, ensures(a))]",
+        "#[debug_ensures(a)]",
+    ),
+    ("#[ensures{ a && b }]", "#[ensures[b, a]]"),
     ("#[inline]", "#[must_use]"),
     ("#[test_case(1)]", ""),
     ("#[my::requires_login]", ""),

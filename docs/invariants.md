@@ -21,7 +21,7 @@ fail without it; `scripts/check_docs.py` sees to both.
 | INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. | build order: "all its assertions stand in one new test" |
 | INV-12 | A finding with counts counts less after than before. | build order: "fewer"; addition 2 |
 | INV-13 | A test that still stands there but no longer runs is a loss, and so is an assertion that is no longer reached. Of several ways to a test the best one counts. | build order: "newly ignored tests"; owner's word of 2026-12-31 |
-| INV-14 | A condition of a contract that is gone or checked in fewer builds is a loss, and so is a duty that callers did not have. | owner's word of 2027-01-01 |
+| INV-14 | A condition of a contract that is gone, or no longer checked wherever it was, is a loss, and so is a duty that callers did not have. | owner's word of 2027-01-01 |
 
 ## Contracts
 
@@ -60,7 +60,9 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `Successors::of` | | the call that is named is not the vanished one itself | INV-2 |
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
-| `contract::weakened` | | it says so whenever one is checked nowhere or in fewer builds, or callers have a new duty, and never without naming what | INV-14 |
+| `Checked::covers` | | each place covers itself, `Everywhere` covers all, and no two cover each other | INV-14 |
+| `contract::is_the_same` | | always for one that has the same body or stands in the same place | INV-14 |
+| `contract::weakened` | | it says so whenever one is no longer checked wherever it was, or callers have a new duty, and never without naming what | INV-14 |
 | `losses::vanished_test` | fewer of the name than before | | INV-12 |
 | `source::taken_in` | | each root is taken in, and so is what a file of the result takes in, at least as well as it stands there | INV-13 |
 | `files::losses` | | no more findings than old files, and one for each if none is left; counts fall | INV-2, INV-12 |

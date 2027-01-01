@@ -151,7 +151,7 @@ One of which no row is left is not reported, since it cannot be told what became
 
 A contract is an attribute whose name is `requires`, `ensures` or `invariant`, also with `debug_` or
 `test_` before it, as `contracts`, `kani` and others have them. An `invariant` at an `impl` is one of
-each method in it. Its conditions count one by one, whatever joins them: `&&`, a comma or another
+each method in it that takes `self`. Its conditions count one by one, whatever joins them: `&&`, a comma or another
 attribute. Which of two asks for more is not known, so the report names the one that is gone and the
 one that is new:
 
@@ -266,6 +266,10 @@ configuration itself.
   `#[should_panic]`.
 - **What a contract asks through a function:** `#[ensures(is_sorted(&ret))]` says the same as before when
   `is_sorted` itself asks for less.
+- **A contract that only one of two builds keeps:** a function that became two, one under
+  `cfg(feature = "x")` with the contract and one under `cfg(not(feature = "x"))` without it.
+- **An `#[invariant]` at a loop,** and where a contract is checked if only the `use` says so, as with
+  `use kani::ensures`.
 - **Contracts that are switched off** for a whole crate, as with `disable_contracts` of the crate `contracts`,
   and those that Python keeps in decorators.
 - **Another `expected`** in `#[should_panic(expected = "…")]`.
@@ -311,7 +315,8 @@ one. The list of the renames is short, and worth a look for that reason.
 - **Two tests of one name that changed places** and were changed on the way. The place goes before
   the assertions, or a test could make up for what another one in its place has lost.
 - **A condition of a contract in other words:** `x > 0` that became `0 < x`, or one that became stricter
-  without the old one in it, such as `ret < 99` that became `ret < 10`.
+  without the old one in it, such as `ret < 99` that became `ret < 10`. So is an `ensures` that became two,
+  one under `cfg(unix)` and one under `cfg(not(unix))`.
 
 ## How sure is it
 
@@ -322,6 +327,34 @@ tests, made by other means, found no lost test that was missed and none that was
 cause. [docs/evaluation.md](docs/evaluation.md) has the numbers and says what they do not show, and
 [docs/invariants.md](docs/invariants.md) what must always hold and what sees to it.
 
+## An experiment with plain Rust
+
+Code that AI writes needs more than a compiler that accepts it, and others are at work on that:
+
+- [Rattle](https://github.com/anthropics/rattle), a research preview of Anthropic, is a language like Rust whose
+  compiler proves that a function keeps its contract.
+- [Blood](https://github.com/anomalyco/blood), which is pre-alpha, is a language with `requires` and `ensures`
+  built in.
+- [Anneal](https://github.com/google/anneal) of Google, which is alpha, keeps Rust as it is and proves, with Lean,
+  that the code does what its specification says.
+
+This project is also an attempt to come close to that experience with the usual tools of Rust, and it is its own
+test of how far that goes.
+
+**What comes close:** the contract stands at the function, and the agent hears of a broken one while it still
+builds. It cannot quietly leave one out, since the gate asks for a contract or a reason. It cannot quietly make
+one weaker either, since that is a finding.
+
+**What does not:** it is no proof. Contracts are checked for the inputs that are tried, and the proofs reach only
+small functions.
+
+**What none of them solves:** a contract says what somebody thought to write down. A proof can show that the
+code keeps it, and not that it asks for the right thing. This project has its own example. The first version of
+the check for weakened contracts kept all its contracts, and every test was green. Still it took an `#[invariant]`
+at an `impl` to hold for functions without `self`, and missed it altogether above `impl<K, V>`. The
+contracts could not know, since whoever wrote them had thought the same. A second look found the one and
+somebody else the other.
+
 ## How it is built
 
 `testloss` is itself written by AI agents, so it is held to what it asks of others. An agent does not see its
@@ -331,10 +364,10 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | 134 `#[requires]` and `#[ensures]`. They alone notice 603 of 839 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 130 `#[requires]` and `#[ensures]`. They alone notice 604 of 840 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
-| [turtles](https://crates.io/crates/turtles-cli) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,300 changes, and none is left unnoticed. |
+| [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, and none is left unnoticed. |
 | [rustqual](https://github.com/SaschaOnTour/rustqual) | Does the structure hold? | Agents tend to copy code, let files grow and reach across layers. The architecture is a file, `rustqual.toml`, and breaking it is red. | No findings, and no exception in the code. |
 | `ridx` | Who uses what? | Gives rustqual an index of the code, so that it can tell items of one name apart, and serves as the language server. | |
 | [proptest](https://crates.io/crates/proptest) | Does it hold for changes nobody thought of? | Makes trees at random, changes them and compares the report with what was really done. | They agree. |
@@ -342,16 +375,17 @@ of 2027-01-01.
 | `cargo llvm-cov` | Which line does no test reach? | Shows gaps before the slower tools run. | More than 99 % of the lines are reached. |
 | `testloss` | Has this change lost a test? | It runs over its own changes, once as it is now and once as it was before, so that a change cannot hide its own losses. | Each loss has a reason in [docs/lost-tests.md](docs/lost-tests.md). |
 
-Clippy, `cargo deny`, `cargo shear`, `typos`, `shellcheck` and `actionlint` see to the rest, and Nix gives
-every machine the same versions of all tools.
+Clippy, `cargo deny`, `cargo shear`, `typos`, `shellcheck` and `actionlint` see to the rest. Nix gives every
+machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, and now 603 of 839.
+share that only ever rises: 206 of 334, 425 of 606, and now 604 of 840.
 
 **What all of this did not find.** With everything green, two outside reviews still found wrong results. The
 second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.
-By now all 50 come out as expected. Tools find what somebody thought to ask, so somebody else has to look as
+By now all 50 come out as expected. After the check for weakened contracts was built, a third look found
+losses that it did not report, again with everything green. Tools find what somebody thought to ask, so somebody else has to look as
 well.
 
 [docs/adr](docs/adr) says why each decision was made and [docs/invariants.md](docs/invariants.md) which

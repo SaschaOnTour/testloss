@@ -39,6 +39,12 @@ impl<'c> Around<'c> {
         }
     }
 
+    /// A function that stands there. What an `impl` holds its methods to is only for those with a `self`.
+    pub(super) fn at_function(self, takes_self: bool) -> Self {
+        let invariants = if takes_self { self.invariants } else { &[] };
+        Self { invariants, ..self }
+    }
+
     /// The body of a function that stands there. What a test holds that is never built stays what it is, as
     /// under a mark.
     pub(super) fn in_function(self, index: usize) -> Self {

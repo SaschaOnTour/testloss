@@ -6,8 +6,8 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::{BinOp, Expr, ExprBinary, ExprClosure, ExprLit, Lit, Token};
 
-use super::items::is_punct;
-use super::text::normalised;
+use super::text::{as_written, normalised};
+use super::tokens::is_punct;
 
 /// How many signs make a `->`.
 const ARROW: usize = 2;
@@ -20,19 +20,11 @@ pub(super) struct Conjunct {
 
 impl From<TokenStream> for Conjunct {
     fn from(tokens: TokenStream) -> Self {
-        let text = normalised(tokens.clone());
-        let shown = source_of(tokens).unwrap_or_else(|| text.clone());
-        Self { text, shown }
+        Self {
+            text: normalised(tokens.clone()),
+            shown: as_written(tokens),
+        }
     }
-}
-
-/// What stands in the file from the first of the tokens to the last, in one line.
-fn source_of(tokens: TokenStream) -> Option<String> {
-    let mut tokens = tokens.into_iter();
-    let first = tokens.next()?.span();
-    let last = tokens.last().map_or(first, |last| last.span());
-    let source = first.join(last)?.source_text()?;
-    Some(source.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// The conditions between the commas and the `&&`, in no order.

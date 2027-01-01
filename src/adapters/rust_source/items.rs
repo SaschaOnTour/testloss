@@ -3,18 +3,26 @@
 use proc_macro2::{Delimiter, Group, Ident, TokenTree};
 
 use super::calls::{Call, call, path};
+use super::tokens::{group, ident, is_brace, is_punct, outside_angles};
 
 /// What stands at a place in the tokens.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Item<'t> {
-    /// `fn name … { … }`
+    /// `fn name … { … }`. The `header` is all between the name and the body.
     Function {
         name: &'t Ident,
+        header: &'t [TokenTree],
         body: &'t Group,
     },
     /// `fn name …;`
     Signature {
         name: &'t Ident,
+        header: &'t [TokenTree],
+    },
+    /// `impl … { … }` or `trait … { … }`
+    Block {
+        header: &'t [TokenTree],
+        body: &'t Group,
     },
     /// `mod name { … }`
     Module {
@@ -107,6 +115,7 @@ impl Item<'_> {
         let is_whole = match self {
             Self::Function { .. }
             | Self::Signature { .. }
+            | Self::Block { .. }
             | Self::Module { .. }
             | Self::File { .. } => true,
             Self::Group(group) | Self::Macro { body: group, .. } => has_braces(group),
@@ -133,6 +142,7 @@ fn step<'t>((before, tokens): (&'t [TokenTree], &'t [TokenTree])) -> Option<(Ste
         TokenTree::Punct(p) if p.as_char() == '#' => attribute(tokens),
         TokenTree::Ident(word) if word == "fn" => function(tokens),
         TokenTree::Ident(word) if word == "mod" => module(tokens),
+        TokenTree::Ident(word) if word == "impl" || word == "trait" => block(tokens),
         TokenTree::Ident(word) => macro_call(before, word, tokens).or_else(|| {
             let call = call(before, tokens)?;
             Some((Step::Item(Item::Call { name: word, call }), ONE))
@@ -209,64 +219,20 @@ fn function(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
     let name = ident(tokens.get(1))?;
     let rest = tokens.get(TWO..)?;
     let end = outside_angles(rest, |token| is_brace(token) || is_punct(token, ';'));
-    let body = end.and_then(|end| group(rest.get(end), Delimiter::Brace));
-    Some(match (body, end) {
-        (Some(body), Some(end)) => (Step::Item(Item::Function { name, body }), end + THREE),
-        _ => (Step::Item(Item::Signature { name }), TWO),
+    let (header, behind) = rest.split_at(end.unwrap_or(rest.len()));
+    Some(match group(behind.first(), Delimiter::Brace) {
+        Some(body) => {
+            let length = header.len() + THREE;
+            (Step::Item(Item::Function { name, header, body }), length)
+        }
+        None => (Step::Item(Item::Signature { name, header }), TWO),
     })
 }
 
-/// Where the first `wanted` token stands that is not between `<` and `>`: a brace there is a
-/// constant argument.
-pub(super) fn outside_angles(
-    tokens: &[TokenTree],
-    wanted: impl Fn(&TokenTree) -> bool,
-) -> Option<usize> {
-    let mut depth = 0_usize;
-    let mut before = None;
-    for (index, token) in tokens.iter().enumerate() {
-        if depth == 0 && wanted(token) {
-            return Some(index);
-        }
-        match (before, sign(token)) {
-            (_, Some('<')) => depth += 1,
-            // The end of an arrow closes nothing.
-            (Some('-'), Some('>')) => {}
-            (_, Some('>')) => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        before = sign(token);
-    }
-    None
-}
-
-pub(super) fn is_brace(token: &TokenTree) -> bool {
-    matches!(token, TokenTree::Group(group) if group.delimiter() == Delimiter::Brace)
-}
-
-/// Whether the token is this one sign.
-pub(super) fn is_punct(token: &TokenTree, wanted: char) -> bool {
-    sign(token) == Some(wanted)
-}
-
-fn sign(token: &TokenTree) -> Option<char> {
-    match token {
-        TokenTree::Punct(punct) => Some(punct.as_char()),
-        _ => None,
-    }
-}
-
-fn ident(token: Option<&TokenTree>) -> Option<&Ident> {
-    match token {
-        Some(TokenTree::Ident(ident)) => Some(ident),
-        _ => None,
-    }
-}
-
-/// The group if `token` is one in these delimiters.
-pub(super) fn group(token: Option<&TokenTree>, delimiter: Delimiter) -> Option<&Group> {
-    match token {
-        Some(TokenTree::Group(group)) if group.delimiter() == delimiter => Some(group),
-        _ => None,
-    }
+/// A comma in the header ends nothing, and a brace between `<` and `>` is not the body.
+fn block(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
+    let end = outside_angles(tokens, |token| is_brace(token) || is_punct(token, ';'))?;
+    let (header, behind) = tokens.split_at(end);
+    let body = group(behind.first(), Delimiter::Brace)?;
+    Some((Step::Item(Item::Block { header, body }), end + ONE))
 }

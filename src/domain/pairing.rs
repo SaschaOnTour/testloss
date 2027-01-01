@@ -206,8 +206,13 @@ impl<'a> Left<'a> {
         }
     }
 
-    /// Those in the same state go first, and then the first in the lists.
+    /// Those that check the same in the same state go first, then those in the same state, and then the
+    /// first in the lists.
     fn pair_by_state(&mut self, group: &Places) {
+        for that_check_the_same in self.groups(group, |function| (texts(function), state(function)))
+        {
+            self.pair_in_order(&that_check_the_same);
+        }
         for in_one_state in self.groups(group, state) {
             self.pair_in_order(&in_one_state);
         }

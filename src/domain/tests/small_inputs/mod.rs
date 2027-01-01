@@ -146,8 +146,8 @@ fn every_two_states_of_a_function_keep_the_contracts_of_its_losses() {
 fn every_two_small_contracts_keep_the_contracts_of_what_became_weaker() {
     let mut clauses = Vec::new();
     for duty in [Duty::Caller, Duty::Function, Duty::Both] {
-        for checked in [Checked::Everywhere, Checked::InSomeBuilds] {
-            clauses.extend(["x", "y"].map(|one| clause(duty, one, checked)));
+        for checked in [Checked::Everywhere, Checked::InDebugBuilds] {
+            clauses.extend(["x", "y"].map(|one| clause(duty, one, checked.clone())));
         }
     }
     let contracts = lists(&clauses, 2);

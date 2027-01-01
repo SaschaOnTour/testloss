@@ -8,8 +8,10 @@ use super::calls::Call;
 use super::condition::{Built, arms};
 use super::contract::{contract, of_each_method};
 use super::files::{self, Module};
-use super::items::{Attributed, Item, inner_attributes, is_punct, items};
+use super::items::{Attributed, Item, inner_attributes, items};
+use super::owner::{owner, takes_self};
 use super::text::{normalised, rows};
+use super::tokens::is_punct;
 use super::vocabulary::{TEST_PREFIX, Vocabulary, is_idle};
 use crate::domain::function::{Assertion, Function, LeftOut, Place, Says};
 use crate::domain::reach::Reach;
@@ -80,25 +82,20 @@ impl Walk<'_> {
     }
 
     fn built_item(&mut self, item: &Attributed, around: Around) {
-        let Attributed {
-            above,
-            of_statement,
-            item,
-        } = item;
+        let Attributed { above, item, .. } = item;
         match item {
-            Item::Function { name, body } => self.function(name, body, above, around),
-            Item::Signature { name } => self.signature(name, above, around),
+            Item::Function { name, header, body } => {
+                self.function(name, body, above, around.at_function(takes_self(header)));
+            }
+            Item::Signature { name, header } => {
+                self.signature(name, above, around.at_function(takes_self(header)));
+            }
+            Item::Block { header, body } => self.block(&owner(header), body, above, around),
             Item::Module { name, body } => self.module(name, body, above, around),
             Item::File { name } => self.file(name, above, around),
             Item::Macro { path, name, body } => self.macro_call(path, name, body, around),
             Item::Call { name, call } => self.call(name, *call, around),
-            Item::Group(group) => {
-                let inside = Around {
-                    invariants: &of_each_method(of_statement),
-                    ..around
-                };
-                self.group(group, inside);
-            }
+            Item::Group(group) => self.group(group, around),
         }
     }
 
@@ -150,6 +147,17 @@ impl Walk<'_> {
         self.scope(body.stream(), around);
         self.modules.pop();
         self.folders.pop();
+    }
+
+    /// An `impl` or a `trait`.
+    fn block(&mut self, owner: &str, body: &Group, attributes: &[&Group], around: Around) {
+        let inside = Around {
+            invariants: &of_each_method(attributes),
+            ..around
+        };
+        self.modules.push(owner.to_owned());
+        self.scope(body.stream(), inside);
+        self.modules.pop();
     }
 
     fn function(&mut self, name: &Ident, body: &Group, attributes: &[&Group], around: Around) {

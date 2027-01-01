@@ -2,7 +2,7 @@
 
 use proc_macro2::{Delimiter, Ident, TokenTree};
 
-use super::items::{group, is_brace, is_punct, outside_angles};
+use super::tokens::{group, is_brace, is_punct, outside_angles};
 
 /// The words that stand before an expression and are no part of it.
 const BEFORE: [&str; 6] = ["return", "if", "while", "match", "in", "else"];

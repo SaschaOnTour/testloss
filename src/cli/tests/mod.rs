@@ -7,6 +7,7 @@ mod files;
 mod joins;
 mod lines;
 mod not_run;
+mod owners;
 mod property;
 mod python;
 mod renames;

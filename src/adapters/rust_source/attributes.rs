@@ -1,9 +1,9 @@
 //! What the attributes of a function say about it as a test.
 
-use proc_macro2::{Delimiter, Group, Ident, Literal, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, Literal, TokenStream, TokenTree};
 
 use super::condition::Condition;
-use super::items::{group, is_punct};
+use super::tokens::{group, is_punct};
 use super::vocabulary::Vocabulary;
 
 /// What was read from the attributes above a function.
@@ -21,8 +21,8 @@ pub(super) struct Marks {
 pub(super) struct Attribute {
     pub(super) written: Written,
     there: Condition,
-    /// Whether a `cfg_attr` sets it.
-    pub(super) is_conditional: bool,
+    /// The conditions of the `cfg_attr` that set it, the outermost first.
+    pub(super) under: Vec<TokenStream>,
 }
 
 /// What stands in the brackets of an attribute.
@@ -69,7 +69,7 @@ pub(super) fn set(attributes: &[&Group]) -> Vec<Attribute> {
     let open = written.map(|written| Attribute {
         written: Written(written),
         there: Condition::Is(true),
-        is_conditional: false,
+        under: Vec::new(),
     });
     let mut open: Vec<_> = open.collect();
     let mut set = Vec::new();
@@ -92,11 +92,14 @@ impl Attribute {
         let list = group(rest.first(), Delimiter::Parenthesis).filter(|_| name == "cfg_attr")?;
         let list: Vec<_> = list.stream().into_iter().collect();
         let mut parts = list.split(|token| is_punct(token, ','));
-        let there = self.there.clone().and(Condition::of(parts.next()?));
+        let condition = parts.next()?;
+        let there = self.there.clone().and(Condition::of(condition));
+        let mut under = self.under.clone();
+        under.push(condition.iter().cloned().collect());
         let attribute = |written: &[TokenTree]| Self {
             written: Written(written.to_vec()),
             there: there.clone(),
-            is_conditional: true,
+            under: under.clone(),
         };
         Some(parts.map(attribute).collect())
     }
@@ -122,9 +125,12 @@ impl Written {
             .map_or(String::new(), ToString::to_string)
     }
 
-    /// What stands in the brackets behind its path.
+    /// What stands in the brackets behind its path, which can be of any kind.
     pub(super) fn arguments(&self) -> Option<&Group> {
-        group(self.0.last(), Delimiter::Parenthesis)
+        match self.0.last() {
+            Some(TokenTree::Group(arguments)) => Some(arguments),
+            _ => None,
+        }
     }
 
     /// Whether it is a `#[case]`, which can have a name of its own behind it: `#[case::empty]`.

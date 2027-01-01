@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use contracts::ensures;
 
 /// How often each thing is there.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Multiset<T: Ord>(BTreeMap<T, usize>);
 
 impl<T: Ord> FromIterator<T> for Multiset<T> {
