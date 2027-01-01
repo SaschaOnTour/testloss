@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::patterns::Patterns;
 use super::{Settings, has_extension};
 use crate::domain::language::Language;
-use crate::ports::path_rules::{Call, HelperNames, Loosened, PathRules, Unused};
+use crate::ports::path_rules::{Call, HelperNames, Loosened, PathRules, Tree, Unused};
 
 /// Both configurations, used for both trees. Where the older revision had none, both are the one there is.
 #[derive(Clone, Copy)]
@@ -44,7 +44,7 @@ impl Both<'_> {
             paths.filter(|path| !is_known(path)).collect()
         };
         let data = only(&|path| now.test_data.matches(path));
-        let sources = only(&|path| now.language(path).is_some());
+        let sources = only(&|path| now.language(path) == self.before.language(path));
         let of_sources = [python, shell].into_iter();
         let of_sources = of_sources.chain(helpers.iter().map(|one| &one.files));
         let of_sources = of_sources.flat_map(|patterns| matching(patterns, &sources));
@@ -78,9 +78,13 @@ impl Both<'_> {
 }
 
 impl PathRules for Both<'_> {
-    fn language(&self, path: &str) -> Option<Language> {
-        let now = self.now.language(path);
-        let either = now.or_else(|| self.before.language(path));
+    /// By the configuration of its own tree, and where that says nothing by the other one.
+    fn language(&self, tree: Tree, path: &str) -> Option<Language> {
+        let (own, other) = match tree {
+            Tree::Before => (self.before, self.now),
+            Tree::After => (self.now, self.before),
+        };
+        let either = own.language(path).or_else(|| other.language(path));
         either.filter(|_| !self.is_excluded(path))
     }
 

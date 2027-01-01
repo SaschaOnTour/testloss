@@ -74,16 +74,26 @@ fn a_file_left_out_by_a_sparse_checkout_is_an_error() {
     let repo = Repo::new(&[("a/a.rs", TEST), ("b/b.rs", TEST)]);
     repo.git(&["sparse-checkout", "set", "a"]);
     assert!(fails(&repo, &["--base", "HEAD"]).contains("b/b.rs"));
+    let repo = Repo::new(&[("a.rs", TEST), ("testloss.toml", "")]);
+    repo.git(&["sparse-checkout", "set", "--no-cone", "a.rs"]);
+    assert!(fails(&repo, &["--base", "HEAD"]).contains("testloss.toml"));
+}
+
+/// What is said when git has lost the content of this file, the only one there is.
+fn lost_by_git(path: &str, content: &str) -> String {
+    let repo = Repo::new(&[(path, content)]);
+    let id = repo.git(&["rev-parse", &format!("HEAD:{path}")]);
+    let (folder, file) = id.trim().split_at(2);
+    repo.remove(&format!(".git/objects/{folder}/{file}"));
+    fails(&repo, &["--base", "HEAD"])
 }
 
 #[test]
 fn a_damaged_repository_is_an_error() {
-    let repo = Repo::new(&[("a.rs", TEST)]);
-    let id = repo.git(&["rev-parse", "HEAD:a.rs"]);
-    let (folder, file) = id.trim().split_at(2);
-    repo.remove(&format!(".git/objects/{folder}/{file}"));
-    let said = fails(&repo, &["--base", "HEAD"]);
+    let said = lost_by_git("a.rs", TEST);
     assert!(said.contains("a.rs"), "{said}");
+    let said = lost_by_git("testloss.toml", "exclude = []\n");
+    assert!(said.contains("testloss.toml: missing"), "{said}");
 }
 
 #[test]
@@ -109,6 +119,18 @@ fn a_file_that_may_not_be_read_is_an_error() {
     let repo = Repo::new(&[("deep/a.rs", TEST)]);
     let said = closed(&repo, "deep/a.rs");
     assert!(said.contains("cannot read deep/a.rs"), "{said}");
+}
+
+/// Nobody asks for it, as the change that brings it excludes it.
+#[test]
+fn a_new_file_that_is_excluded_is_not_even_read() {
+    let repo = Repo::new(&[("testloss.toml", "")]);
+    repo.write("testloss.toml", "exclude = [\"vendor/**\"]\n");
+    repo.write("vendor/a.rs", TEST);
+    let file = repo.path().join("vendor/a.rs");
+    fs::set_permissions(file, Permissions::from_mode(0o000)).unwrap();
+    let run = repo.run(&["--base", "HEAD"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
 }
 
 #[test]

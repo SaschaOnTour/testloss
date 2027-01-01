@@ -113,20 +113,6 @@ fn check(arguments: &Arguments) -> Result<Report, Failure> {
     compared(&repository, &reading, &settings, &in_use, &arguments.base)
 }
 
-/// The configuration that stood in `revision`, if there was one.
-fn older(
-    repository: &dyn Repository,
-    in_use: &InUse,
-    revision: &str,
-) -> Result<Option<Settings>, Failure> {
-    let Some(path) = &in_use.path else {
-        return Ok(None);
-    };
-    let content = repository.file(revision, path)?;
-    let older = content.map(|content| Settings::of_revision(revision, path, content));
-    Ok(older.transpose()?)
-}
-
 /// Compares `revision` with the working tree, in every language.
 fn compared(
     repository: &dyn Repository,
@@ -135,7 +121,12 @@ fn compared(
     in_use: &InUse,
     revision: &str,
 ) -> Result<Report, Failure> {
-    let older = older(repository, in_use, revision)?;
+    let path = in_use.path.as_deref();
+    let configured_before = path.map(|path| repository.file(revision, path));
+    let configured_before = configured_before.transpose()?.flatten();
+    let older = path.zip(configured_before.as_deref());
+    let older = older.map(|(path, content)| Settings::of_revision(revision, path, content));
+    let older = older.transpose()?;
     let settings = Both {
         now: settings,
         before: older.as_ref().unwrap_or(settings),
@@ -164,6 +155,7 @@ fn compared(
         run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
         rules: &settings,
         in_use,
+        configured_before: configured_before.as_deref(),
     };
     Ok(check.run(revision)?)
 }

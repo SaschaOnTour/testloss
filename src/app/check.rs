@@ -9,8 +9,8 @@ use crate::domain::function::Function;
 use crate::domain::language::Language;
 use crate::domain::source::{self, ByFile, Source};
 use crate::ports::in_use::InUse;
-use crate::ports::path_rules::{Loosened, PathRules, Unused};
-use crate::ports::repository::{Repository, RepositoryError, Trees};
+use crate::ports::path_rules::{Loosened, PathRules, Tree, Unused};
+use crate::ports::repository::{Repository, RepositoryError, Trees, Wanted};
 use crate::ports::run_rules::RunRules;
 use crate::ports::source_reader::{Reading, SourceReader, Unreadable};
 
@@ -24,6 +24,8 @@ pub(crate) struct Check<'a> {
     pub(crate) run_rules: &'a [(Language, &'a dyn RunRules)],
     pub(crate) rules: &'a dyn PathRules,
     pub(crate) in_use: &'a InUse,
+    /// What stood in that file in the older revision.
+    pub(crate) configured_before: Option<&'a [u8]>,
 }
 
 /// Why there is no report.
@@ -50,11 +52,14 @@ struct Sort<'a> {
 }
 
 impl<'a> Sort<'a> {
-    fn of(trees: &'a Trees, belongs: impl Fn(&str) -> bool) -> Self {
-        let only = |files: &'a [File]| files.iter().filter(|f| belongs(&f.path)).collect();
+    fn of(trees: &'a Trees, belongs: impl Fn(Tree, &str) -> bool) -> Self {
+        let only = |tree, files: &'a [File]| {
+            let files = files.iter();
+            files.filter(|file| belongs(tree, &file.path)).collect()
+        };
         Self {
-            before: only(&trees.before),
-            after: only(&trees.after),
+            before: only(Tree::Before, &trees.before),
+            after: only(Tree::After, &trees.after),
         }
     }
 
@@ -101,8 +106,8 @@ impl Check<'_> {
     /// Compares `revision` with the working tree.
     pub(crate) fn run(&self, revision: &str) -> Result<Report, CheckError> {
         let trees = self.trees(revision)?;
-        let snapshots = Sort::of(&trees, |path| self.rules.is_snapshot(path));
-        let data = Sort::of(&trees, |path| self.rules.is_test_data(path));
+        let snapshots = Sort::of(&trees, |_, path| self.rules.is_snapshot(path));
+        let data = Sort::of(&trees, |_, path| self.rules.is_test_data(path));
         let Compilation {
             languages,
             findings,
@@ -134,7 +139,8 @@ impl Check<'_> {
     fn languages(&self, trees: &Trees, revision: &str) -> Result<Compilation, CheckError> {
         let mut all = Compilation::default();
         for (language, reader) in self.readers {
-            let files = Sort::of(trees, |path| self.rules.language(path) == Some(*language));
+            let is_one = |tree, path: &str| self.rules.language(tree, path) == Some(*language);
+            let files = Sort::of(trees, is_one);
             let read = |sort: &[&File], all: &[File], tree: &str| {
                 let sources = self.reading.all(*reader, sort);
                 let functions = sources.and_then(|s| self.functions(*language, s, all));
@@ -172,8 +178,8 @@ impl Check<'_> {
     }
 
     fn trees(&self, revision: &str) -> Result<Trees, RepositoryError> {
-        let wanted = |path: &str| {
-            self.rules.language(path).is_some()
+        let is_compared = |path: &str| {
+            self.rules.language(Tree::Before, path).is_some()
                 || self.rules.is_snapshot(path)
                 || self.rules.is_test_data(path)
                 || self.in_use.path.as_deref() == Some(path)
@@ -182,11 +188,12 @@ impl Check<'_> {
                     .iter()
                     .any(|(_, r)| self.is_manifest(*r, path))
         };
-        let mut trees = self.repository.trees(revision, &wanted)?;
-        let old: BTreeSet<_> = trees.before.iter().map(|file| file.path.as_str()).collect();
-        let is_left_out = |path: &str| self.rules.is_newly_excluded(path) && !old.contains(path);
-        trees.after.retain(|file| !is_left_out(&file.path));
-        Ok(trees)
+        let wanted = |path: &str| match is_compared(path) {
+            false => Wanted::Never,
+            true if self.rules.is_newly_excluded(path) => Wanted::IfItStoodBefore,
+            true => Wanted::Always,
+        };
+        self.repository.trees(revision, &wanted)
     }
 
     /// A change that loosens the configuration hides none of its own losses, and where it does so is said
@@ -201,7 +208,7 @@ impl Check<'_> {
         let compared = trees.before.iter().map(|file| file.path.as_str());
         let compared = compared.filter(|path| self.in_use.path.as_deref() != Some(path));
         let loosened = self.rules.loosened(&compared.collect::<Vec<_>>(), &calls);
-        changed(self.in_use, trees)
+        changed(self.in_use, self.configured_before)
             .into_iter()
             .chain(loosened.iter().map(looser))
             .chain(unused.iter().map(in_vain))
@@ -210,25 +217,22 @@ impl Check<'_> {
 }
 
 /// What is to be said of the configuration, unless it is the one of the older revision.
-fn changed(in_use: &InUse, trees: &Trees) -> Option<String> {
+fn changed(in_use: &InUse, before: Option<&[u8]>) -> Option<String> {
     let InUse {
         file,
         path,
         content,
     } = in_use;
-    let Some(path) = path else {
+    if path.is_none() {
         return Some(format!(
-            "{file} stands outside the repository or is a link, so it was not compared with the \
-             older revision"
+            "{file} stands outside the repository, so it was not compared with the older revision"
         ));
-    };
-    let before = trees.before.iter().find(|file| file.path == *path);
-    let before = before.map(|file| &file.content);
+    }
     let ending = match before {
         None => ", which has none, so it was used for both",
         Some(_) => "",
     };
-    (before != content.as_ref())
+    (before != content.as_deref())
         .then(|| format!("{file} is not the one of the older revision{ending}"))
 }
 

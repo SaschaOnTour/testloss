@@ -1,6 +1,5 @@
 //! Where the configuration stands.
 
-use std::fs;
 use std::path::Path;
 
 use crate::ports::in_use::InUse;
@@ -14,13 +13,12 @@ pub(super) fn in_use(file: &Path, root: &Path, text: Option<&str>) -> InUse {
     }
 }
 
-/// The path within `root`, by the folders the file really stands in. A link has none: git keeps only
-/// where it leads.
+/// The path within `root`, by the folders the file really stands in. The file itself can be a link, which
+/// took the place of another file or stood there before.
 fn path_in(root: &Path, file: &Path) -> Option<String> {
-    let is_link = fs::symlink_metadata(file).is_ok_and(|found| found.is_symlink());
     // A name alone has no folder that could be looked up.
     let file = Path::new(".").join(file);
-    let folder = file.parent()?.canonicalize().ok().filter(|_| !is_link)?;
+    let folder = file.parent()?.canonicalize().ok()?;
     let folder = folder
         .strip_prefix(root.canonicalize().ok()?)
         .ok()?

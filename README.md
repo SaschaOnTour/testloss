@@ -125,7 +125,8 @@ goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -
 A test that has another name but the same body, or that holds every assertion of the old one, is
 listed as renamed and is no finding. If a test that is still there holds the same assertions, such as a
 lone `assert!(result.is_err())`, they do not say enough, and the two bodies must have nine of ten words in
-common. Otherwise the test is reported, and the new one named beside it as `perhaps now`. A test file that is split into several is no finding either.
+common. Otherwise the test is reported, and the new one named beside it as `perhaps now`. A test file
+that is split into several is no finding either.
 What is said of a function that is no test but asserts or has a contract has `(helper)` behind its
 name; in JSON each finding and each rename has a `role`.
 
@@ -256,7 +257,8 @@ nowhere, are pointed out in the report, since they may be misspelled.
 
 A change of the configuration does not hide what the same change lost. If the file stood in the older
 revision, its names and patterns count as well, and the report says so for each that is gone from it.
-A file that it newly excludes is compared once more, unless the change brought the file itself. If the
+A file that it newly excludes is compared once more, unless the change brought the file itself. One that it
+gives another language is read in each tree in the language it had there. If the
 older revision has no such file, the one there is counts for both. If the older one is broken, the run ends
 with exit code 2.
 
@@ -397,7 +399,7 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 674 of 909 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 775 of 1015 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
 | [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, of which some 290 do not compile. A test fails for each of the others, but for some 15 that only make it run over its time. |
@@ -413,8 +415,9 @@ machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, 604 of 840, and now 674 of 909. Until the last
-count a fault also counted that only made a test run over its time. By the same measure it was 644 of 895 before.
+share that only ever rises: 206 of 334, 425 of 606, 604 of 840, 674 of 909, and now 775 of 1015. Up to the
+third of these a fault also counted that only made a test run over its time. Without those it was 644 of 895
+just before the fourth.
 
 **What all of this did not find.** With everything green, outside reviews still found wrong results. The
 second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.

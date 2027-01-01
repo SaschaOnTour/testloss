@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A change that took a name or a pattern out of `testloss.toml`, or excluded a file, hid what the same
-  change lost. The configuration of the older revision now counts as well.
+  change lost. The configuration of the older revision now counts as well, also where it is a link or a link
+  took its place.
 - A new test is no longer taken for a vanished one only because both hold an assertion that other tests
   have too. Nine of ten words of the two have to be the same then, or the old one is reported as vanished.
 

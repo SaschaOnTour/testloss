@@ -14,6 +14,10 @@ the one that counts.
 the working tree, whose files are then read from disk. `git archive` is not used, since it leaves
 out what `export-ignore` marks. git runs so that it takes no locks and fetches nothing.
 
+A linked source file is not read, since what it leads to is read by itself. The configuration is another
+matter: there `git cat-file --follow-symlinks` gives what a link led to in the older revision, or a link that
+a change puts in its place would hide what was configured before.
+
 ## Consequences
 
 git has to be installed. A file that git lists but that a sparse checkout left out is an error,

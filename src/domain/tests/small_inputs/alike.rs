@@ -9,8 +9,9 @@ use crate::domain::successors::successors;
 fn every_few_short_texts_keep_the_contracts_of_the_lexicon() {
     let texts = lists(&["a", "b_1", "c"], 4).into_iter();
     let texts: Vec<_> = texts.map(|words| words.join(", ")).collect();
+    let pieces: Vec<_> = texts.iter().map(String::as_str).collect();
     for least in [1, 50, 66, 67, 80, 90, 100] {
-        let lexicon = Lexicon::of(texts.iter().map(String::as_str), least);
+        let lexicon = Lexicon::of(&pieces, least);
         for code in &texts {
             lexicon.alike(code);
         }

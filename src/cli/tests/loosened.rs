@@ -161,6 +161,15 @@ fn a_file_that_is_newly_excluded_is_compared_with_what_it_was() {
 }
 
 #[test]
+fn a_file_that_is_newly_excluded_and_otherwise_as_it_was_has_lost_nothing() {
+    let test = "#[test]\nfn a() {}\n";
+    assert_eq!(
+        lost(["", "exclude = [\"a.rs\"]\n"], "a.rs", [test, test]),
+        NONE
+    );
+}
+
+#[test]
 fn a_file_can_be_excluded_by_the_change_that_brings_it() {
     let brings = |settings: [&str; 2]| {
         let after = [(SETTINGS, settings[1]), ("broken.rs", "fn broken(")];
@@ -203,5 +212,32 @@ fn an_older_configuration_that_cannot_be_read_is_an_error_that_names_it() {
         run.stderr.contains("testloss.toml in HEAD"),
         "{}",
         run.stderr
+    );
+}
+
+/// Both read the calls without complaint, so nothing else would show that the cases are gone.
+#[test]
+fn a_file_is_read_in_the_language_it_had_in_each_revision() {
+    let of_shell = "shell.helpers.\"ci/*\" = [\"refuses\"]\n";
+    let of_python = "python.files = [\"ci/*\"]\n";
+    let calls = "refuses --verbose\nrefuses --quiet\n";
+    let test = "def test_a():\n    assert x\n";
+    let cases = [
+        "test_vanished refuses --verbose ci/a old 1->0 tests",
+        "test_vanished refuses --quiet ci/a old 1->0 tests",
+    ];
+    for now in [test, ""] {
+        assert_eq!(lost([of_shell, of_python], "ci/a", [calls, now]), cases);
+    }
+    assert_eq!(
+        lost([of_python, of_shell], "ci/a", [test, calls]),
+        ["test_vanished test_a ci/a old 1->0 tests"]
+    );
+    let repo = repo([of_shell, of_python], "ci/a", [calls, ""]);
+    let only = "note: only the older configuration names ci/*, and files compared for that: 1";
+    assert!(
+        notes(&repo).contains(&only.to_owned()),
+        "{:?}",
+        notes(&repo)
     );
 }

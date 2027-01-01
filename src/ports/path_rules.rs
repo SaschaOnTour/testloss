@@ -29,10 +29,18 @@ pub(crate) enum Loosened {
     Excluded { pattern: String, files: usize },
 }
 
+/// Which of the two trees a file stands in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tree {
+    Before,
+    After,
+}
+
 /// Says of each path what its file is.
 pub(crate) trait PathRules: Send + Sync {
-    /// The language of a file whose functions are compared.
-    fn language(&self, path: &str) -> Option<Language>;
+    /// The language of a file whose functions are compared. A change can turn a file from one into another.
+    /// Whether it has one at all is the same in both trees.
+    fn language(&self, tree: Tree, path: &str) -> Option<Language>;
 
     /// A file that is not to be read at all.
     fn is_excluded(&self, path: &str) -> bool;

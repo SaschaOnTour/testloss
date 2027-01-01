@@ -13,6 +13,21 @@ pub(crate) struct Trees {
     pub(crate) after: Vec<File>,
 }
 
+/// Whether the comparison has a use for a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    Never,
+    /// In the working tree only if it stood in the older revision too.
+    IfItStoodBefore,
+    Always,
+}
+
+impl Wanted {
+    pub(crate) fn in_the_working_tree(self, stood_before: bool) -> bool {
+        self == Self::Always || self == Self::IfItStoodBefore && stood_before
+    }
+}
+
 /// Why a tree cannot be read. The text names the file or the revision and the cause.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -20,14 +35,15 @@ pub(crate) struct RepositoryError(pub(crate) String);
 
 /// Reads the two trees.
 pub(crate) trait Repository: Send + Sync {
-    /// What stood in the file of this path in `revision`, if it was there. A link is no file.
+    /// What stood in the file of this path in `revision`, if it was there. A link is followed
+    /// to where it leads, if that is in the revision too.
     fn file(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError>;
 
-    /// The files of `revision` and of the working tree whose path is `wanted`. Uncommitted and
-    /// untracked files belong to the working tree, ignored ones do not.
+    /// The files of `revision` and of the working tree whose path is `wanted`, and no other one is read.
+    /// Uncommitted and untracked files belong to the working tree, ignored ones do not.
     fn trees(
         &self,
         revision: &str,
-        wanted: &dyn Fn(&str) -> bool,
+        wanted: &dyn Fn(&str) -> Wanted,
     ) -> Result<Trees, RepositoryError>;
 }

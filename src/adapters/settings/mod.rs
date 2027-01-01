@@ -133,11 +133,11 @@ impl Settings {
     pub(crate) fn of_revision(
         revision: &str,
         path: &str,
-        content: Vec<u8>,
+        content: &[u8],
     ) -> Result<Self, SettingsError> {
         let file = PathBuf::from(format!("{path} in {revision}"));
-        match String::from_utf8(content) {
-            Ok(text) => Self::parse(&file, &text),
+        match std::str::from_utf8(content) {
+            Ok(text) => Self::parse(&file, text),
             Err(cause) => Err(SettingsError::Unreadable {
                 file,
                 cause: std::io::Error::new(ErrorKind::InvalidData, cause),

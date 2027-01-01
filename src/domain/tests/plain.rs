@@ -1,13 +1,41 @@
 //! What a fast search has to come to, said the plain and slow way. The contracts of the searches ask it in
 //! tests only, since there each thing is held against each other one.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::iter::repeat_n;
 use std::ptr;
 
 use crate::domain::fates::Fates;
 use crate::domain::function::Function;
-use crate::domain::likeness::{likeness, words};
+use crate::domain::likeness::{Lexicon, likeness, words};
+use crate::domain::multiset::Multiset;
 use crate::domain::successors::ALIKE;
+
+impl<'a> Lexicon<'a> {
+    /// The words of one piece.
+    pub(in crate::domain) fn piece(&self, place: usize) -> Multiset<&'a str> {
+        let words = self.holders.iter().flat_map(|(word, pieces)| {
+            let here = pieces.iter().filter(move |(one, _)| *one == place);
+            here.flat_map(|(_, count)| repeat_n(*word, *count))
+        });
+        words.collect()
+    }
+}
+
+/// Whether these are the places of all that are enough like the piece, the most alike first.
+pub(in crate::domain) fn are_alike(
+    places: &[usize],
+    lexicon: &Lexicon,
+    piece: &Multiset<&str>,
+) -> bool {
+    let much = |place: &usize| likeness(piece, &lexicon.piece(*place));
+    let all = 0..lexicon.sizes.len();
+    let all = all.filter(|place| piece.len() > 0 && much(place) >= lexicon.least);
+    let mut all: Vec<_> = all.collect();
+    all.sort_by_key(|place| Reverse(much(place)));
+    places == all
+}
 
 /// Whether each call that is named may be what became of the old one, and no other one that may be is free
 /// where none is named.

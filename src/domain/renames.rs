@@ -103,7 +103,7 @@ pub(super) fn nobody_is_overlooked(
 
 fn lexicon<'a>(functions: &[&'a Function]) -> Lexicon<'a> {
     let bodies = functions.iter().map(|function| function.body.as_str());
-    Lexicon::of(bodies, NEARLY_THE_SAME)
+    Lexicon::of(&bodies.collect::<Vec<_>>(), NEARLY_THE_SAME)
 }
 
 /// A function and what it asserts.

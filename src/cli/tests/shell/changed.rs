@@ -77,3 +77,62 @@ fn a_new_call_stands_for_one_old_one_and_for_the_most_alike() {
         "into: run \"x y\" label"
     );
 }
+
+#[test]
+fn of_two_old_calls_the_one_with_an_argument_of_its_own_gets_the_new_one() {
+    let stays = "run \"a b c d e\" third";
+    assert_eq!(
+        became(
+            &["run \"a b c d e\" other", "run \"x y\" label", stays],
+            &["run \"a b c d e\" label", stays]
+        ),
+        [
+            "run \"a b c d e\" other: test vanished",
+            "run \"x y\" label: case changed",
+            "into: run \"a b c d e\" label"
+        ]
+    );
+}
+
+/// The results and the labels are both arguments of their own, so each new call shares one with each old one.
+#[test]
+fn of_two_calls_whose_results_changed_places_each_is_known_by_its_label() {
+    let calls = |of_a: &str, of_b: &str| {
+        let a = format!("run {of_a} \"delete the temporary folder\"");
+        [a, format!("run {of_b} \"overwrite the local file\"")]
+    };
+    let (before, after) = (calls("pass", "block"), calls("block", "pass"));
+    let [before, after] = [&before, &after].map(|all| all.each_ref().map(String::as_str));
+    assert_eq!(
+        became(&before, &after),
+        [
+            format!("{}: case changed", before[0]),
+            format!("into: {}", after[0]),
+            format!("{}: case changed", before[1]),
+            format!("into: {}", after[1]),
+        ]
+    );
+}
+
+#[test]
+fn of_two_that_share_an_argument_with_the_new_one_the_more_alike_gets_it() {
+    assert_eq!(
+        became(
+            &["run alpha \"a b c\"", "run beta \"d e f g h i j\""],
+            &["run alpha \"d e f g h i j\""]
+        ),
+        [
+            "run alpha \"a b c\": test vanished",
+            "run beta \"d e f g h i j\": case changed",
+            "into: run alpha \"d e f g h i j\""
+        ]
+    );
+    // Neither of the two has eight of ten words.
+    assert_eq!(
+        became(
+            &["run alpha \"a b c d e\""],
+            &["run alpha \"z\"", "run zeta \"a b c d e\" f g h"]
+        )[1],
+        "into: run zeta \"a b c d e\" f g h"
+    );
+}

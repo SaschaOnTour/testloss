@@ -16,7 +16,7 @@ fail without it; `scripts/check_docs.py` sees to both.
 | INV-6 | Exit code 0 means a finished comparison without findings, 1 one with findings, 2 everything else. | build order: exit codes |
 | INV-7 | Text in strings and comments is never read as code. | build order, table: strings, raw strings, comments |
 | INV-8 | A file, revision or configuration that cannot be read ends the run with its name and the cause. | build order: never a silent pass |
-| INV-9 | The report says what was compared, what the configuration names in vain, and when the change touched the configuration itself. What only the older configuration names is compared all the same, and so is what only the new one excludes. | addition 1, point 4, and addition 2, point 3: "nothing lost" can be told from "nothing read" |
+| INV-9 | The report says what was compared, what the configuration names in vain, and when the change touched the configuration itself. What only the older configuration names is compared all the same, and so is what only the new one excludes. Each tree is read in the languages its own configuration gives its files. | addition 1, point 4, and addition 2, point 3: "nothing lost" can be told from "nothing read" |
 | INV-10 | The only program started is `git`, nothing is written, and no network is used. | build order: runtime |
 | INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. If others that are still there hold the same, it has nearly the body of the old one too. | build order: "all its assertions stand in one new test"; ADR 10 |
 | INV-12 | A finding with counts counts less after than before. | build order: "fewer"; addition 2 |
@@ -63,9 +63,8 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `renames::perhaps` | | the one that is named holds all the vanished one asserted; in tests: none is named only if there is none | INV-11 |
 | `successors::successors` | | an answer for each; what is named is a call of another name, and none is named twice; in tests: only what shares an argument of its own or is enough alike is named, and whoever gets none left none such free | INV-1, INV-2 |
 | `likeness::likeness` | | a hundred if they are the same and only then, and nothing if they share no word | INV-11 |
-| `Lexicon::of` | a likeness that says something | that one is asked for | INV-11 |
-| `Lexicon::alike` | | each that is named is so much alike; the most alike come first | INV-11 |
-| `Lexicon::sharing_a_rare_word` | | in tests: nobody who is so much alike is missed | INV-11 |
+| `Lexicon::of` | a likeness that says something | that one is asked for, and each piece has a size; in tests: each word stands where it is, as often as it is there | INV-11 |
+| `Lexicon::alike` | | in tests: all that are so much alike and no others, the most alike first | INV-11 |
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
 | `Condition::truth` | | it has a value only if the build in which every name is set and the one in which none is agree with it | INV-13 |
