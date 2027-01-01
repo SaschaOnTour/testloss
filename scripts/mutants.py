@@ -136,6 +136,8 @@ def stages(part):
 
 
 def main():
+    # turtles builds without the network, and where a part runs alone nobody has loaded anything yet.
+    subprocess.run(["cargo", "fetch", "--locked"], check=True)
     red = 0
     for arguments, judge in stages(*sys.argv[1:] or [None]):
         *result, printed = run(arguments)
