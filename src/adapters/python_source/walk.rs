@@ -5,7 +5,7 @@ use ruff_python_ast::{Decorator, Expr, ExprCall, Stmt, StmtAssert, StmtClassDef,
 use ruff_text_size::{Ranged, TextSize};
 
 use super::bound::{defined, replaced};
-use super::classes::Classes;
+use super::classes::{Classes, Run};
 use super::marks::{Said, of_decorators};
 use super::parse::Module;
 use super::text;
@@ -88,11 +88,13 @@ impl<'a> Visitor<'a> for Walk<'_> {
 }
 
 impl Walk<'_> {
-    /// The statements of a file or a class, where a later definition takes the place of an earlier
+    /// The statements of a file, where a later definition takes the place of an earlier
     /// one, with what is `said` there of those in it.
     fn scope(&mut self, body: &[Stmt], said: &Said) {
         for (statement, replaced) in body.iter().zip(replaced(body)) {
-            let own = defined(statement).map(|name| said.of_name(name));
+            // What is said of a class is for those made of it too, so the classes know it.
+            let function = statement.as_function_def_stmt();
+            let own = function.map(|function| said.of_name(&function.name));
             self.member(statement, replaced, own.unwrap_or_default());
         }
     }
@@ -138,15 +140,17 @@ impl Walk<'_> {
 
     fn class(&mut self, class: &StmtClassDef) {
         let said = Said::by(&class.body, &self.module.reached);
-        let own = self.of_file.ignored(class, &said);
-        let around = self.ignored;
-        self.ignored = around.max(own);
         self.classes.push(class.name.id.to_string());
-        self.within(self.of_file.uncollected(class), |walk| {
-            walk.scope(&class.body, &said);
-        });
+        for (statement, replaced) in class.body.iter().zip(replaced(&class.body)) {
+            let name = defined(statement);
+            let Run { ignored, left_out } = self.of_file.run(class, name);
+            let function = statement.as_function_def_stmt();
+            let own = function.map_or_default(|function| said.of_name(&function.name));
+            self.within(left_out, |walk| {
+                walk.member(statement, replaced, own.max(ignored));
+            });
+        }
         self.classes.pop();
-        self.ignored = around;
     }
 
     fn described(&self, definition: &StmtFunctionDef) -> Function {

@@ -2,6 +2,7 @@
 
 pub(crate) mod choice;
 pub(crate) mod compare;
+pub(crate) mod condition;
 pub(crate) mod contract;
 pub(crate) mod course;
 pub(crate) mod files;

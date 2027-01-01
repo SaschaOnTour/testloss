@@ -50,6 +50,7 @@ fn a_test_attribute_makes_a_test_only_where_it_holds() {
     let set = |attributes: &str| after(&TEST.replace("#[test]", attributes));
     let lost = ["test_attribute_lost a src/lib.rs:2 new"];
     assert_eq!(set("#[cfg_attr(any(), test)]"), lost);
+    assert_eq!(set("#[cfg_attr(not(test), test)]"), lost);
     let ignored = ["test_ignored a src/lib.rs:2 new"];
     assert_eq!(set("#[cfg_attr(unix, test)]"), ignored);
     assert_eq!(set("#[cfg_attr(test, test)]"), NONE);
@@ -170,4 +171,23 @@ fn an_argument_of_the_message_is_not_compared() {
         edited("src/lib.rs", &value, &condition),
         ["weaker_assertions a src/lib.rs:2 new 1->0 comparisons"]
     );
+}
+
+/// Whether a test has to panic matters in the runs that it has.
+#[test]
+fn a_test_that_has_to_panic_in_fewer_of_its_runs_lost_that() {
+    let panics = |around: &str, when: &str| {
+        edited(
+            "src/lib.rs",
+            &format!("{around}#[should_panic]\n{TEST}"),
+            &format!("{around}#[cfg_attr({when}, should_panic)]\n{TEST}"),
+        )
+    };
+    let lost = ["should_panic_lost a src/lib.rs:3 new"];
+    assert_eq!(panics("", "unix"), lost);
+    assert_eq!(panics("#[cfg(unix)] ", "not(unix)"), lost);
+    assert_eq!(panics("#[cfg(unix)] ", "unix"), NONE);
+    assert_eq!(panics("", "test"), NONE);
+    let ignored = format!("#[ignore]\n{TEST}");
+    assert_eq!(edited("src/lib.rs", &ignored, TEST), NONE);
 }

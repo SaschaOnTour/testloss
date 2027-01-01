@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use contracts::ensures;
 
-use super::function::{Called, Function, Ignored};
+use super::function::{Called, Function, Ignored, Often};
 use super::multiset::Multiset;
 
 /// A function in both trees.
@@ -23,26 +23,33 @@ pub(crate) struct Pairing<'a> {
     pub(crate) only_after: Vec<&'a Function>,
 }
 
-/// Whether two functions have the same test attribute, file and modules; what comes first decides. A
+/// Whether two functions have the same test attribute, file, modules and owner; what comes first decides. A
 /// suite's member and the test that calls it can have one name, hence the attribute.
 #[derive(Clone, Copy)]
-struct Alike([bool; 3]);
+struct Alike([bool; 4]);
 
 /// What two functions that are alike in some way have in common, with nothing for the other ways.
-type Common<'a> = (Option<bool>, Option<&'a str>, Option<&'a [String]>);
+type Common<'a> = (
+    Option<bool>,
+    Option<&'a str>,
+    Option<&'a [String]>,
+    Option<&'a str>,
+);
 
 /// How a test is run: how far its marks and other files leave it out, whether nothing calls it, whether
 /// it has to panic, and its cases.
-pub(super) type State = (Ignored, Ignored, bool, bool, usize);
+pub(super) type State = (Ignored, Ignored, bool, Often, usize);
 
 impl Alike {
     /// Every way of being alike, the best one first.
     fn ways() -> Vec<Self> {
         const BEST_FIRST: [bool; 2] = [true, false];
+        // What it belongs to, by all of its type, by the name of that, or not at all.
+        const BELONGS: [[bool; 2]; 3] = [[true, true], [true, false], [false, false]];
         let ways = BEST_FIRST.into_iter().flat_map(|test_attribute| {
             BEST_FIRST.into_iter().flat_map(move |file| {
-                let modules = BEST_FIRST.into_iter();
-                modules.map(move |modules| Self([test_attribute, file, modules]))
+                let belongs = BELONGS.into_iter();
+                belongs.map(move |[modules, owner]| Self([test_attribute, file, modules, owner]))
             })
         });
         ways.collect()
@@ -57,11 +64,12 @@ impl Alike {
     }
 
     fn common(self, function: &Function) -> Common<'_> {
-        let Self([test_attribute, file, modules]) = self;
+        let Self([test_attribute, file, modules, owner]) = self;
         (
             test_attribute.then_some(function.has_test_attribute),
             file.then_some(&function.place.file),
             modules.then_some(&function.modules),
+            owner.then_some(&function.owner),
         )
     }
 }

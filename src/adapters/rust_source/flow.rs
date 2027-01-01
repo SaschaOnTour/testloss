@@ -16,10 +16,11 @@ use syn::{
 };
 
 use super::attributes::built;
-use super::condition::{Built, Condition};
+use super::condition::condition;
 use super::items::outer_attributes;
 use super::vocabulary::end_of_macro;
 use crate::domain::choice::Ways;
+use crate::domain::condition::Condition;
 use crate::domain::course::{Course, Follow};
 use crate::domain::reach::Reach;
 
@@ -223,8 +224,8 @@ fn may_be_left(label: Option<&Label>, ways: Ways) -> Ways {
 /// Whether no `#[cfg(…)]` above the statement can take it away.
 fn is_always_built(statement: &Stmt) -> bool {
     let tokens: Vec<_> = statement.to_token_stream().into_iter().collect();
-    let built = Built::ALWAYS.and(built(&outer_attributes(&tokens)));
-    built.truth() == Some(true)
+    let built = Condition::All(built(&outer_attributes(&tokens)));
+    built.truth_in_tests() == Some(true)
 }
 
 /// Where it begins and what stands behind it.
@@ -235,8 +236,8 @@ fn places(part: &impl Spanned) -> (LineColumn, LineColumn) {
 
 /// How a `cfg!(…)` ends.
 fn in_this_build(one: &Macro) -> Ways {
-    let condition: Vec<_> = one.tokens.clone().into_iter().collect();
-    let truth = Condition::of(&condition).truth();
+    let written: Vec<_> = one.tokens.clone().into_iter().collect();
+    let truth = condition(&written).truth_in_tests();
     truth.map_or(Ways::ANY, Ways::from)
 }
 

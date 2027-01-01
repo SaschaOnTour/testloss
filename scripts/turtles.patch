@@ -4150,3 +4150,33 @@
              }
              syn::Expr::Reference(e) => self
                  .worklist
+--- a/crates/turtles-runtime/src/lib.rs
++++ b/crates/turtles-runtime/src/lib.rs
+@@ -335,6 +335,12 @@
+         return;
+     }
+ 
++    // Without a file nothing is ever marked, so each place would ask the system for the process once more.
++    #[cfg(not(loom))]
++    if matches!(REACH_PATH.get(), Some(None)) {
++        return;
++    }
++
+     if is_forked_child_process() {
+         return;
+     }
+--- a/crates/turtles-exec/runtime_template/src/lib.rs
++++ b/crates/turtles-exec/runtime_template/src/lib.rs
+@@ -335,6 +335,12 @@
+         return;
+     }
+ 
++    // Without a file nothing is ever marked, so each place would ask the system for the process once more.
++    #[cfg(not(loom))]
++    if matches!(REACH_PATH.get(), Some(None)) {
++        return;
++    }
++
+     if is_forked_child_process() {
+         return;
+     }

@@ -10,9 +10,10 @@ use std::slice;
 
 use super::{assertion, clause};
 use crate::domain::compare::compare;
-use crate::domain::contract::{Checked, Duty};
+use crate::domain::condition::Condition;
+use crate::domain::contract::Duty;
 use crate::domain::finding::Counts;
-use crate::domain::function::{Called, Function, Ignored, Place, Says};
+use crate::domain::function::{Called, Function, Ignored, Often, Place, Says};
 use crate::domain::language::Language;
 
 const WAYS: [Ignored; 3] = [Ignored::Never, Ignored::Sometimes, Ignored::Always];
@@ -132,22 +133,28 @@ fn every_two_states_of_a_function_keep_the_contracts_of_its_losses() {
     ];
     let states = [true, false].map(|is_test| function("a", is_test, &["x", "y"]));
     let states = in_each_way(&states, &WAYS, |f, way| f.ignored = way);
-    let states = in_each_way(&states, &[true, false], |f, way| f.should_panic = way);
+    let states = in_each_way(
+        &states,
+        &[Often::Never, Often::Sometimes, Often::Always],
+        |f, way| {
+            f.should_panic = way;
+        },
+    );
     let states = in_each_way(&states, &assertions, |f, says| {
         f.assertions.truncate(says.len());
         for (assertion, says) in f.assertions.iter_mut().zip(says) {
             assertion.says = *says;
         }
     });
-    assert_eq!(each_two_states(&states), 60 * 60);
+    assert_eq!(each_two_states(&states), 90 * 90);
 }
 
 #[test]
 fn every_two_small_contracts_keep_the_contracts_of_what_became_weaker() {
     let mut clauses = Vec::new();
     for duty in [Duty::Caller, Duty::Function, Duty::Both] {
-        for checked in [Checked::Everywhere, Checked::InDebugBuilds] {
-            clauses.extend(["x", "y"].map(|one| clause(duty, one, checked.clone())));
+        for there in [Condition::ALWAYS, Condition::named("x")] {
+            clauses.extend(["x", "y"].map(|one| clause(duty, one, there.clone())));
         }
     }
     let contracts = lists(&clauses, 2);

@@ -37,13 +37,21 @@ version asked three separate questions instead, and each form of code that none 
 loss unseen.
 
 Conditions of a build are kept as they are written until all that concern one thing are together,
-since `unix` and `not(unix)` each hold sometimes and never both. A name in Python means what was last
+since `unix` and `not(unix)` each hold sometimes and never both. `src/domain/condition.rs` answers for all of
+them: for `cfg`, for the files of a `mod`, for `#[should_panic]` and for contracts. An earlier version turned
+each into "always", "sometimes" or "never" too soon, in four places and each in its own way, and a review
+found faults in three of them. A name in Python means what was last
 said of it where it stands, so the names of a file are followed from top to bottom.
 
 Whether a shell function runs cannot be told from one version alone: a harness such as `shunit2` runs
 what no line names. What can be told is that the script called a test and no longer does. So a reader
 says of each function whether it is called, and the domain compares the two (`Called` in
 `src/domain/function.rs`). A first version judged each script by itself and was wrong both ways.
+
+Which forms of switching a test off are known has an end. Following constants through three languages
+finds a rarer form with each look at it and never all of them. A form is taken in if it is a usual way to
+switch tests off or an oversight that happens, if it follows from a rule that stands here anyway, or if
+what is missing would break INV-8. The others are named in the README under "What it does not find".
 
 ## Consequences
 

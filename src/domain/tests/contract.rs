@@ -1,11 +1,11 @@
 //! When a contract asks for less, held against right and wrong answers (INV-14).
 
 use super::{clause, test};
-use crate::domain::contract::{Checked, Clause, Duty, are_shown_in, asks_for_less, weakened};
+use crate::domain::condition::{Condition, DEBUG_ASSERTIONS, TEST};
+use crate::domain::contract::{Clause, Duty, are_shown_in, asks_for_less, weakened};
 use crate::domain::function::Function;
 use crate::domain::pairing::Pair;
 
-use Checked::{Everywhere, InDebugBuilds, InTests};
 use Duty::{Both, Caller, Function as Own};
 
 fn with(contract: &[Clause]) -> Function {
@@ -27,8 +27,8 @@ fn is_less(before: &[Clause], after: &[Clause]) -> bool {
 /// For each place those that check all that is checked there.
 #[test]
 fn a_condition_has_to_stay_wherever_it_was_checked() {
-    let [x, y] = ["x", "y"].map(|one| Checked::Where(one.to_owned()));
-    let places = [Everywhere, InDebugBuilds, InTests, x, y];
+    let [debug, tests, x, y] = [DEBUG_ASSERTIONS, TEST, "x", "y"].map(Condition::named);
+    let places = [Condition::ALWAYS, debug, tests, x, y];
     let enough: [&[usize]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 3], &[0, 4]];
     for duty in [Caller, Own, Both] {
         let checked = places.each_ref().map(|one| clause(duty, "x", one.clone()));
@@ -48,7 +48,7 @@ fn a_condition_has_to_stay_wherever_it_was_checked() {
 
 #[test]
 fn only_what_is_asked_of_the_caller_may_not_be_added() {
-    let new = |duty| is_less(&[], &[clause(duty, "x", InTests)]);
+    let new = |duty| is_less(&[], &[clause(duty, "x", Condition::named(TEST))]);
     assert!(new(Caller));
     assert!(!new(Own));
     assert!(!new(Both));
@@ -57,24 +57,24 @@ fn only_what_is_asked_of_the_caller_may_not_be_added() {
 
 #[test]
 fn one_condition_stands_for_no_other() {
-    let one = clause(Own, "x", Everywhere);
+    let one = clause(Own, "x", Condition::ALWAYS);
     assert!(is_less(
         std::slice::from_ref(&one),
-        &[clause(Own, "y", Everywhere)]
+        &[clause(Own, "y", Condition::ALWAYS)]
     ));
     assert!(is_less(
         std::slice::from_ref(&one),
-        &[clause(Both, "x", Everywhere)]
+        &[clause(Both, "x", Condition::ALWAYS)]
     ));
     assert!(!is_less(
         std::slice::from_ref(&one),
-        &[clause(Own, "y", Everywhere), one.clone()]
+        &[clause(Own, "y", Condition::ALWAYS), one.clone()]
     ));
 }
 
 #[test]
 fn only_conditions_of_the_function_are_shown_as_its_own() {
-    let [x, y] = ["x", "y"].map(|one| clause(Own, one, Everywhere));
+    let [x, y] = ["x", "y"].map(|one| clause(Own, one, Condition::ALWAYS));
     let function = with(std::slice::from_ref(&x));
     assert!(are_shown_in(&[], &function));
     assert!(are_shown_in(std::slice::from_ref(&x.shown), &function));
@@ -83,7 +83,7 @@ fn only_conditions_of_the_function_are_shown_as_its_own() {
 
 #[test]
 fn the_report_gets_what_is_gone_and_what_is_new() {
-    let [x, y, z] = ["x", "y", "z"].map(|one| clause(Own, one, Everywhere));
+    let [x, y, z] = ["x", "y", "z"].map(|one| clause(Own, one, Condition::ALWAYS));
     let (before, after) = (with(&[x.clone(), y.clone()]), with(&[y, z.clone()]));
     let pair = Pair {
         before: &before,

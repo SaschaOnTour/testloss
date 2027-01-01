@@ -60,11 +60,21 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `Successors::of` | | the call that is named is not the vanished one itself | INV-2 |
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
-| `Checked::covers` | | each place covers itself, `Everywhere` covers all, and no two cover each other | INV-14 |
+| `Condition::truth` | | it has a value only if the build in which every name is set and the one in which none is agree with it | INV-13 |
+| `Condition::truth_in_tests` | | the same for builds of the tests | INV-13 |
+| `Condition::implies` | | always of itself; not if one of those two builds has the first and not the second | INV-14 |
+| `Condition::leaves_out` | | never where it holds in all builds of the tests, always where it holds in none | INV-13 |
+| `Condition::how_often_in` | | always and never where that is so in all builds of the tests | INV-13 |
+| `condition::often` | | always if it holds in each run, and never only if it holds in none | INV-13 |
 | `contract::is_the_same` | | always for one that has the same body or stands in the same place | INV-14 |
 | `contract::weakened` | | it says so whenever one is no longer checked wherever it was, or callers have a new duty, and never without naming what | INV-14 |
 | `losses::vanished_test` | fewer of the name than before | | INV-12 |
-| `source::taken_in` | | each root is taken in, and so is what a file of the result takes in, at least as well as it stands there | INV-13 |
+| `source::taken_in` | | each root is taken in, at least as well as it stands there | INV-13 |
+| `source::best` | | no way leaves a file out less than the result, which is one of the ways | INV-13 |
+| `source::ways` | | what a file on one of the ways takes in is on one too, at least as well as it stands there, and so is each root | INV-13 |
+| `source::parts` | | each file that a part means is there, and none runs better than the one that takes it in | INV-13 |
+| `Part::place` | | the file is one of those that there are | INV-13 |
+| `source::by_path` | | each file is there | INV-13 |
 | `files::losses` | | no more findings than old files, and one for each if none is left; counts fall | INV-2, INV-12 |
 | `files::snapshots` | | nothing is reported only if each body still stands somewhere | INV-2 |
 | `files::snapshot_part` | | no line of a text ends as on Windows; where none did it is the body | INV-2 |
@@ -122,6 +132,12 @@ results.
 | `matching::nobody_stands_before_a_free_place` | Asked by a contract. |
 | `renames::none_is_claimed_twice` | Asked by a contract. |
 | `source::is_complete` | Asked by a contract. |
+| `Condition::holds_if` | Asked by a contract. |
+| `Condition::named` | Builds a value and decides nothing. |
+| `Condition::and` | Builds a value and decides nothing. |
+| `Condition::and_all` | Builds a value and decides nothing. |
+| `Condition::or` | Builds a value and decides nothing. |
+| `Condition::opposite` | Builds a value and decides nothing. |
 | `Function::is_check` | One expression, which a contract could only repeat. |
 | `Function::saying` | One expression, which a contract could only repeat. |
 | `LeftOut::always` | Builds a value and decides nothing. |

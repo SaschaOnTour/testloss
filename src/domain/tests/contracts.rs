@@ -3,103 +3,19 @@
 
 use std::slice;
 
+use super::taken_in::left_out;
 use super::{clause, test};
 use crate::domain::compare::{Comparison, accounts_for_all_gone, compare};
-use crate::domain::contract::{Checked, Duty};
+use crate::domain::condition::Condition;
+use crate::domain::contract::Duty;
 use crate::domain::files::{File, all_bodies_stand, all_lines_stand, is_header, snapshot_body};
 use crate::domain::finding::{Kind, adds_up};
-use crate::domain::function::{Function, Ignored, LeftOut, Says};
+use crate::domain::function::{Function, Ignored, Often, Says};
 use crate::domain::language::Language;
 use crate::domain::losses::{Helpers, names_what_became_weaker, of_pair};
 use crate::domain::multiset::Multiset;
 use crate::domain::pairing::Pair;
 use crate::domain::renames::nobody_is_overlooked;
-use crate::domain::source::{ByFile, Part, Source, is_complete, taken_in};
-
-fn left_out(ignored: Ignored) -> LeftOut {
-    LeftOut {
-        ignored,
-        because: String::new(),
-    }
-}
-
-fn source(file: &str, parts: &[(&[&str], Ignored)]) -> Source {
-    let part = |(places, ignored): &(&[&str], Ignored)| Part {
-        places: places.iter().map(|&place| place.to_owned()).collect(),
-        places_from_root: places.iter().map(|&place| place.to_owned()).collect(),
-        left_out: left_out(*ignored),
-    };
-    Source {
-        file: file.to_owned(),
-        functions: Vec::new(),
-        parts: parts.iter().map(part).collect(),
-    }
-}
-
-fn by_file(files: &[(&str, Ignored)]) -> ByFile {
-    let files = files.iter();
-    files
-        .map(|(file, ignored)| ((*file).to_owned(), left_out(*ignored)))
-        .collect()
-}
-
-#[test]
-fn what_a_file_takes_in_is_taken_in_as_well_as_the_file_itself() {
-    use Ignored::{Always, Never, Sometimes};
-    let sources = [
-        source("lib", &[(&["none", "a"], Never), (&["b"], Sometimes)]),
-        source("a", &[(&["b"], Never), (&["gone"], Never)]),
-        source("b", &[]),
-        source("alone", &[(&["b"], Always)]),
-    ];
-    let right = by_file(&[("lib", Never), ("a", Never), ("b", Never)]);
-    assert_eq!(taken_in(&sources, &by_file(&[("lib", Never)])), right);
-    let roots = by_file(&[("lib", Never)]);
-    assert!(is_complete(&right, &sources, &roots));
-    for wrong in [
-        by_file(&[("lib", Never)]),
-        by_file(&[("lib", Never), ("a", Never)]),
-        by_file(&[("lib", Never), ("a", Never), ("b", Sometimes)]),
-        by_file(&[("lib", Never), ("a", Sometimes), ("b", Never)]),
-    ] {
-        assert!(!is_complete(&wrong, &sources, &roots), "{wrong:?}");
-    }
-    // Neither a condition of the file nor one of the part is a fault of the result.
-    let conditional = by_file(&[("lib", Sometimes), ("a", Sometimes), ("b", Sometimes)]);
-    assert!(is_complete(&conditional, &sources, &roots));
-    assert!(is_complete(
-        &by_file(&[("alone", Never), ("b", Always)]),
-        &sources,
-        &roots
-    ));
-}
-
-#[test]
-fn a_file_that_a_run_begins_at_takes_in_others_from_elsewhere() {
-    use Ignored::Never;
-    let part = Part {
-        places: vec!["below".to_owned(), "beside".to_owned()],
-        places_from_root: vec!["beside".to_owned(), "below".to_owned()],
-        left_out: left_out(Never),
-    };
-    let taker = Source {
-        parts: vec![part],
-        ..source("taker", &[])
-    };
-    let sources = [
-        taker,
-        source("top", &[(&["taker"], Never)]),
-        source("below", &[]),
-        source("beside", &[]),
-    ];
-    let from = |root| taken_in(&sources, &by_file(&[(root, Never)]));
-    assert_eq!(
-        from("taker"),
-        by_file(&[("taker", Never), ("beside", Never)])
-    );
-    let all = [("top", Never), ("taker", Never), ("below", Never)];
-    assert_eq!(from("top"), by_file(&all));
-}
 
 #[test]
 fn only_a_whole_header_is_cut_off_a_snapshot() {
@@ -136,7 +52,7 @@ const WEAKENINGS: [Weakening; 7] = [
     (Kind::TestIgnored, |f| {
         f.left_out = left_out(Ignored::Always);
     }),
-    (Kind::ShouldPanicLost, |f| f.should_panic = false),
+    (Kind::ShouldPanicLost, |f| f.should_panic = Often::Never),
     (Kind::FewerAssertions, |f| f.assertions.truncate(1)),
     (Kind::WeakerAssertions, |f| {
         f.assertions[0].says = Says::ThatAConditionHolds;
@@ -147,8 +63,8 @@ const WEAKENINGS: [Weakening; 7] = [
 #[test]
 fn whatever_became_weaker_is_named_or_the_result_is_wrong() {
     let before = Function {
-        should_panic: true,
-        contract: vec![clause(Duty::Function, "x", Checked::Everywhere)],
+        should_panic: Often::Always,
+        contract: vec![clause(Duty::Function, "x", Condition::ALWAYS)],
         ..test("a", "a", 1, &["x", "y"])
     };
     for (kind, weaken) in WEAKENINGS {

@@ -182,9 +182,10 @@ A decorator of `unittest` or `pytest` switches a test off, also under another na
 a variable of the file gives it, and so does one on its class, or `pytestmark` in its class or file.
 So do `__test__ = False`, a `skip` or `importorskip` outside any function, `collect_ignore` and
 `collect_ignore_glob` in a `conftest.py`, anything later in its scope that takes its name, such as
-`test_a = None`, and a class that `pytest` does not collect: one without a base whose name does not begin
-with `Test`, or one with a constructor. A class has the marks of its bases in the same file. A test also gives itself up with `pytest.skip(…)`,
-`pytest.xfail(…)`, `self.skipTest(…)` or `raise SkipTest` if each way through it ends with one. A name
+`test_a = None`, and a class that `pytest` does not collect: one whose name does not begin with `Test`,
+or one with a constructor, unless it has a base from elsewhere. A class has the marks of its bases in the
+same file, and a test runs as long as one class of the file that has it runs it. A test also gives itself
+up with `pytest.skip(…)`, `pytest.xfail(…)`, `self.skipTest(…)` or `raise SkipTest` if each way through it ends with one. A name
 means what the file last said of it above that place and in that scope, so a function or a parameter
 `skip` is not the one of `pytest`.
 
@@ -250,6 +251,16 @@ configuration itself.
 
 ## What it does not find
 
+Whether a test still runs is read from the code and not tried out. `testloss` knows the forms in which
+tests are usually switched off and does not imitate three languages in every detail, so a rare form goes
+unseen, or is reported though nothing is lost. To know for certain which tests run, compare the lists of
+the test runners before and after. What is known to be missing:
+
+- **Rare ways around a test or an assertion:** a constant as a pattern, as in `match false { true => … }`,
+  `std::cfg!(…)`, a `return` within the elements of a `vec![…]`, a mark that is called on a function in place,
+  a skip in a `try` that catches something else, and in shell `;&`, `builtin exit` and `command exit`.
+- **A shell test that another function of its name replaces,** if any function is called between the two.
+- **A tuple of one** that lost its comma, `(x,)` that became `(x)`. Such a comma counts as formatting.
 - **Another expected value.** `assert_eq!(n, 2)` that became `assert_eq!(n, 3)` counts the same.
 - **A loosened condition** within an assertion: `assert!(n > 5)` that became `assert!(n > 0)`.
 - **A narrowed strategy** in `proptest!`.
@@ -315,8 +326,10 @@ one. The list of the renames is short, and worth a look for that reason.
 - **Two tests of one name that changed places** and were changed on the way. The place goes before
   the assertions, or a test could make up for what another one in its place has lost.
 - **A condition of a contract in other words:** `x > 0` that became `0 < x`, or one that became stricter
-  without the old one in it, such as `ret < 99` that became `ret < 10`. So is an `ensures` that became two,
-  one under `cfg(unix)` and one under `cfg(not(unix))`.
+  without the old one in it, such as `ret < 99` that became `ret < 10`.
+- **Names that do not mean the usual here:** a decorator of the project called `fixture`, a shell function called
+  `false` or `exit`, `@dataclass(init=False)`, or the file of an `include!(concat!(…))`.
+- **Test data in UTF-32.** Texts are read as UTF-8 and UTF-16.
 
 ## How sure is it
 
@@ -364,7 +377,7 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 130 `#[requires]` and `#[ensures]`. They alone notice 604 of 840 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 140 `#[requires]` and `#[ensures]`. They alone notice 654 of 895 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
 | [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, and none is left unnoticed. |
@@ -380,13 +393,14 @@ machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, and now 604 of 840.
+share that only ever rises: 206 of 334, 425 of 606, 604 of 840, and now 654 of 895.
 
-**What all of this did not find.** With everything green, two outside reviews still found wrong results. The
+**What all of this did not find.** With everything green, three outside reviews still found wrong results. The
 second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.
-By now all 50 come out as expected. After the check for weakened contracts was built, a third look found
-losses that it did not report, again with everything green. Tools find what somebody thought to ask, so somebody else has to look as
-well.
+By now all 50 come out as expected. The third one went on to rarer forms, and 43 of its 112 inputs came out
+otherwise. 22 of them had a few common causes, which are mended. The other 21 are
+[limits](#what-it-does-not-find) from here on, since a list of rare forms has no end. Tools find what somebody
+thought to ask, so somebody else has to look as well.
 
 [docs/adr](docs/adr) says why each decision was made and [docs/invariants.md](docs/invariants.md) which
 function keeps which rule.

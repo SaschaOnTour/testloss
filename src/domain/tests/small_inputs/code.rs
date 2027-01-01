@@ -6,6 +6,7 @@ use super::{each_two, lists};
 use crate::domain::choice::{Ways, branches, of_branches};
 use crate::domain::course::{Course, Follow};
 use crate::domain::tests::choice::{each_way_by_itself, every_ways};
+use crate::domain::tests::condition::conditions;
 use crate::domain::tests::reach::{every_three, reach_of};
 
 #[test]
@@ -85,4 +86,17 @@ fn every_short_course_keeps_its_contracts() {
         }
     }
     assert_eq!(courses.len(), 400);
+}
+
+#[test]
+fn every_two_small_conditions_keep_the_contracts_about_builds() {
+    let conditions = conditions();
+    for one in &conditions {
+        black_box((one.truth(), one.leaves_out()));
+    }
+    let some: Vec<_> = conditions.iter().step_by(11).collect();
+    let seen = each_two(&some, |one, other| {
+        black_box((one.implies(other), one.how_often_in(other)));
+    });
+    assert_eq!(seen, some.len() * some.len());
 }

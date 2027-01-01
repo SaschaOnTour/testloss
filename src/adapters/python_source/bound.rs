@@ -111,16 +111,13 @@ impl<'a> Visitor<'a> for Bound {
 
 /// For each statement that defines a name how far something behind it in the block takes that name.
 pub(super) fn replaced(block: &[Stmt]) -> Vec<Ignored> {
-    let mut later: BTreeMap<String, Ignored> = BTreeMap::new();
+    let mut later = Taken::new();
     let from_the_end = block.iter().rev().map(|statement| {
         let taken = defined(statement).and_then(|name| later.get(name));
         let taken = taken.copied().unwrap_or_default();
-        for name in Bound::by(|bound| bound.visit_stmt(statement)) {
-            let own = takes(statement, &name);
-            later
-                .entry(name)
-                .and_modify(|known| *known = own.max(*known))
-                .or_insert(own);
+        for (name, own) in taken_by(statement) {
+            let known = later.entry(name).or_default();
+            *known = own.max(*known);
         }
         taken
     });
@@ -129,15 +126,53 @@ pub(super) fn replaced(block: &[Stmt]) -> Vec<Ignored> {
     replaced
 }
 
-/// How far the statement gives the name it binds to something else.
+/// Names, and how far each of them is given to something else.
+type Taken = BTreeMap<String, Ignored>;
+
+/// What the statement does to the names it binds, those in its blocks as far as these run.
+fn taken_by(statement: &Stmt) -> Taken {
+    let blocks = blocks(statement);
+    let is_simple = blocks.is_empty();
+    let names = Bound::by(|bound| bound.visit_stmt(statement));
+    let in_blocks = blocks.iter().flat_map(|(block, left_out)| {
+        let names = block.iter().flat_map(taken_by);
+        // One that is never taken binds nothing, and one that some runs take does so in these.
+        names.map(move |(name, own)| {
+            let own = match left_out {
+                Ignored::Never => own,
+                Ignored::Sometimes => own.min(Ignored::Sometimes),
+                Ignored::Always => Ignored::Never,
+            };
+            (name, own)
+        })
+    });
+    let mut taken = Taken::new();
+    for (name, own) in in_blocks {
+        let known = taken.entry(name).or_default();
+        *known = own.max(*known);
+    }
+    for name in names {
+        // Beside its blocks that is a target of a loop and the like.
+        let own = if is_simple {
+            takes(statement, &name)
+        } else {
+            Ignored::Sometimes
+        };
+        taken.entry(name).or_insert(own);
+    }
+    taken
+}
+
+/// How far a statement without blocks gives the name it binds to something else.
 fn takes(statement: &Stmt, name: &str) -> Ignored {
-    if Mentions::by(name, statement) {
-        // `test_a = wrapped(test_a)` is the same test still.
-        Ignored::Never
-    } else if blocks(statement).is_empty() {
+    // `test_a: object` gives it no value, and `test_a = wrapped(test_a)` is the same test still.
+    let has_value = statement
+        .as_ann_assign_stmt()
+        .is_none_or(|one| one.value.is_some());
+    if has_value && !Mentions::by(name, statement) {
         Ignored::Always
     } else {
-        Ignored::Sometimes
+        Ignored::Never
     }
 }
 

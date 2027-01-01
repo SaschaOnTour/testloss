@@ -153,6 +153,12 @@ fn a_function_behind_an_impl_does_not_belong_to_it() {
     let contract = "#[ensures(a)]";
     let weaker = ["weaker_contract f a.rs new"];
     assert_eq!(found(&source(contract, ""), &source("", contract)), weaker);
+    // Nor does what stands in a module behind it.
+    let source = |before: &str, function: &str, inner: &str| {
+        format!("{before}{function} fn f() {{ x }}\nmod m {{ {inner} fn f() {{ x }} }}\n")
+    };
+    let after = source("impl A {}\n", "", contract);
+    assert_eq!(found(&source("", contract, ""), &after), weaker);
 }
 
 #[test]
@@ -191,6 +197,46 @@ fn a_trait_stays_the_same_when_it_asks_for_another_one() {
         "trait T: A { #[requires(p)] fn f() { y } }",
     );
     assert_eq!(found(before, after), ["weaker_contract f a.rs new"]);
+}
+
+/// Two types of one name, or one type for two kinds of values. Which is which only all of it says.
+#[test]
+fn a_contract_that_went_to_a_type_of_the_same_name_is_lost() {
+    for (one, other) in [("a::T", "b::T"), ("T<u8>", "T<bool>")] {
+        let both = |first: &str, second: &str| {
+            let method = |of: &str, above: &str| {
+                format!("impl {of} {{ {above} fn f(&self) -> u8 {{ 0 }} }}\n")
+            };
+            method(one, first) + &method(other, second)
+        };
+        let contract = "#[ensures(ret > 0)]";
+        let weaker = ["weaker_contract f a.rs new"];
+        assert_eq!(found(&both(contract, ""), &both("", contract)), weaker);
+    }
+}
+
+/// Where no type is written as it was, its name is what is left.
+#[test]
+fn a_contract_that_went_to_another_type_is_lost_though_both_got_a_parameter() {
+    let one =
+        |of: &str, above: &str| format!("impl {of} {{ {above} fn f(&self) -> u8 {{ 0 }} }}\n");
+    let contract = "#[ensures(ret > 0)]";
+    let weaker = ["weaker_contract f a.rs new"];
+    let before = one("A", contract) + &one("B", "");
+    let after = one("A<u8>", "") + &one("B<u8>", contract);
+    assert_eq!(found(&before, &after), weaker);
+}
+
+/// The one that still holds all of it is the old one, before another one that is written as it was.
+#[test]
+fn a_type_that_got_a_parameter_keeps_its_contract_beside_a_new_one() {
+    let one = |of: &str, above: &str, body: u8| {
+        format!("impl {of} {{ {above} fn f(&self) -> u8 {{ {body} }} }}\n")
+    };
+    let contract = "#[ensures(ret > 0)]";
+    let before = one("A", contract, 1);
+    let after = one("A", "#[ensures(ret < 9)]", 2) + &one("A<u8>", contract, 3);
+    assert_eq!(found(&before, &after), NONE);
 }
 
 /// The names of its parameters do not make it another type, but those of the trait another trait.

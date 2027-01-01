@@ -2,15 +2,17 @@
 
 use proc_macro2::{Delimiter, Group, Ident, Literal, TokenStream, TokenTree};
 
-use super::condition::Condition;
+use super::condition::{condition, within};
 use super::tokens::{group, is_punct};
 use super::vocabulary::Vocabulary;
+use crate::domain::condition::Condition;
 
 /// What was read from the attributes above a function.
 #[derive(Clone, Debug)]
 pub(super) struct Marks {
     pub(super) is_test: bool,
-    pub(super) should_panic: bool,
+    /// When it has to panic.
+    pub(super) should_panic: Condition,
     /// When a test run runs it, as far as its marks say. That it is built is another matter.
     pub(super) runs: Condition,
     /// How many `#[case]` there are.
@@ -20,7 +22,7 @@ pub(super) struct Marks {
 /// One attribute, and when it is there.
 pub(super) struct Attribute {
     pub(super) written: Written,
-    there: Condition,
+    pub(super) there: Condition,
     /// The conditions of the `cfg_attr` that set it, the outermost first.
     pub(super) under: Vec<TokenStream>,
 }
@@ -30,7 +32,7 @@ pub(super) struct Written(Vec<TokenTree>);
 
 /// Reads the contents of `#[…]` groups.
 pub(super) fn marks(attributes: &[&Group], vocabulary: &Vocabulary) -> Marks {
-    let attributes = set(attributes);
+    let attributes = set_in_tests(attributes);
     let there = |is_one: &dyn Fn(&Written) -> bool| {
         let those = attributes.iter().filter(|a| is_one(&a.written));
         those.map(|a| a.there.clone()).collect::<Vec<_>>()
@@ -39,9 +41,7 @@ pub(super) fn marks(attributes: &[&Group], vocabulary: &Vocabulary) -> Marks {
     let ignored = Condition::Any(there(&Written::is_ignore)).opposite();
     Marks {
         is_test: !as_test.is_empty(),
-        should_panic: attributes
-            .iter()
-            .any(|a| a.written.name() == "should_panic"),
+        should_panic: Condition::Any(there(&|a| a.name() == "should_panic")),
         // Without an attribute it is a test by its name or its place, if at all.
         runs: if as_test.is_empty() {
             ignored
@@ -61,6 +61,13 @@ pub(super) fn built(attributes: &[&Group]) -> Vec<Condition> {
         Some(attribute.there.clone().opposite().or(condition))
     });
     conditions.collect()
+}
+
+/// The attributes that are there when tests run, at least in some builds.
+fn set_in_tests(attributes: &[&Group]) -> Vec<Attribute> {
+    let mut set = set(attributes);
+    set.retain(|attribute| attribute.there.truth_in_tests() != Some(false));
+    set
 }
 
 /// The attributes that are there in some build, those that `cfg_attr` sets included.
@@ -92,10 +99,10 @@ impl Attribute {
         let list = group(rest.first(), Delimiter::Parenthesis).filter(|_| name == "cfg_attr")?;
         let list: Vec<_> = list.stream().into_iter().collect();
         let mut parts = list.split(|token| is_punct(token, ','));
-        let condition = parts.next()?;
-        let there = self.there.clone().and(Condition::of(condition));
+        let of = parts.next()?;
+        let there = self.there.clone().and(condition(of));
         let mut under = self.under.clone();
-        under.push(condition.iter().cloned().collect());
+        under.push(of.iter().cloned().collect());
         let attribute = |written: &[TokenTree]| Self {
             written: Written(written.to_vec()),
             there: there.clone(),
@@ -146,7 +153,7 @@ impl Written {
     fn cfg(&self) -> Option<Condition> {
         match &self.0[..] {
             [TokenTree::Ident(name), TokenTree::Group(condition), ..] if name == "cfg" => {
-                Some(Condition::within(condition))
+                Some(within(condition))
             }
             _ => None,
         }
@@ -165,7 +172,7 @@ impl Written {
 /// which `cfg_attr` can set for one platform each, and `None` for the usual one if there may be no such
 /// attribute.
 pub(super) fn files_named(attributes: &[&Group]) -> Vec<(Option<String>, Condition)> {
-    let set = set(attributes);
+    let set = set_in_tests(attributes);
     let named = set.iter().filter_map(|attribute| {
         let path = attribute.written.path_named()?;
         Some((Some(path), attribute.there.clone()))
@@ -173,7 +180,7 @@ pub(super) fn files_named(attributes: &[&Group]) -> Vec<(Option<String>, Conditi
     let mut files: Vec<_> = named.collect();
     let named = files.iter().map(|(_, when)| when.clone()).collect();
     let usual = Condition::Any(named).opposite();
-    if usual.truth() != Some(false) {
+    if usual.truth_in_tests() != Some(false) {
         files.push((None, usual));
     }
     files

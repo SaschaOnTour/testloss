@@ -12,6 +12,7 @@ mod crates;
 mod endings;
 mod manifest;
 mod meanings;
+mod module_files;
 mod names;
 mod python;
 mod rust;

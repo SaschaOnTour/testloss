@@ -1,7 +1,5 @@
 //! Where the file of a `mod name;` or an `include!` stands.
 
-use std::iter::once;
-
 /// A `mod name;`
 pub(super) struct Module<'a> {
     pub(super) file: &'a str,
@@ -13,16 +11,16 @@ pub(super) struct Module<'a> {
 }
 
 impl Module<'_> {
-    /// Its places. Which folder is the right one is not always known, so the other one comes last.
+    /// Its places, if the file is taken in by its name: they are in the folder of that name.
     pub(super) fn places(&self) -> Vec<String> {
-        let [beside, below] = self.folders();
-        self.within([&below, &beside])
+        let [_, below] = self.folders();
+        self.within(&below)
     }
 
-    /// The same if a crate begins at the file: a module then stands beside it.
+    /// The same if a crate begins at the file, or if it is taken in by its path: they are beside it.
     pub(super) fn places_from_root(&self) -> Vec<String> {
-        let [beside, below] = self.folders();
-        self.within([&beside, &below])
+        let [beside, _] = self.folders();
+        self.within(&beside)
     }
 
     /// The folders beside the file and below its name. Of `a/mod.rs` that is `a` both times.
@@ -35,21 +33,14 @@ impl Module<'_> {
         [String::new(), below].map(|below| format!("{folder}{below}{inner}"))
     }
 
-    /// The places in these folders. Outside any inline module a path is seen from the file alone.
-    fn within(&self, folders: [&str; 2]) -> Vec<String> {
+    /// The places in this folder. Outside any inline module a path is seen from the file alone.
+    fn within(&self, folder: &str) -> Vec<String> {
+        let usual = |ending: &str| joined(folder, &format!("{}{ending}", self.name));
         match self.path {
             Some(path) if self.folders.is_empty() => vec![beside(self.file, path)],
-            Some(path) => folders.map(|folder| joined(folder, path)).into(),
-            None => self.usual(folders),
+            Some(path) => vec![joined(folder, path)],
+            None => vec![usual(".rs"), usual("/mod.rs")],
         }
-    }
-
-    fn usual(&self, folders: [&str; 2]) -> Vec<String> {
-        let places = folders.iter().flat_map(|folder| {
-            let place = |ending: &str| joined(folder, &format!("{}{ending}", self.name));
-            once(place(".rs")).chain(once(place("/mod.rs")))
-        });
-        places.collect()
     }
 }
 

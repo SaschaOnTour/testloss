@@ -154,7 +154,7 @@ fn a_call_beside_a_value_that_is_a_process_is_seen() {
         "z=$(test_a y=<(w))",
         "z=$(y=<(w) test_a)",
         "z=$(diff <(test_a) y)",
-        "z=$(y=<(w) u=<(v (w)) test_a)",
+        "z=$(y=<(w) u=<(v; (w)) test_a)",
     ] {
         assert_eq!(ending("test_a", call), NONE, "{call}");
     }

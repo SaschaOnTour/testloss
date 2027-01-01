@@ -1,7 +1,7 @@
 //! Which of several functions of one name are the same one.
 
 use super::test;
-use crate::domain::function::{Called, Function, Ignored};
+use crate::domain::function::{Called, Function, Ignored, Often};
 use crate::domain::pairing::{Pair, is_related, pair, related};
 
 /// The pairs, each as the lines of its two functions.
@@ -29,7 +29,7 @@ fn of_two_that_moved_each_is_paired_with_the_one_in_its_state() {
         |f| f.ignored = Ignored::Always,
         |f| f.left_out.ignored = Ignored::Always,
         |f| f.called = Called::No(String::new()),
-        |f| f.should_panic = true,
+        |f| f.should_panic = Often::Always,
         |f| f.cases = 2,
     ];
     for state in states {

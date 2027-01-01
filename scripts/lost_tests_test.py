@@ -98,13 +98,14 @@ class BothVersions(unittest.TestCase):
 
 
 class Stretches(unittest.TestCase):
-    def stretches(self, revision, changed, without=()):
-        return lost_tests.stretches(revision, changed, lambda commit: commit not in without)
+    def stretches(self, revision, changed, without=(), end=lost_tests.WORKING_TREE):
+        return lost_tests.stretches((revision, changed, end), lambda commit: commit not in without)
 
     def test_each_reason_is_judged_where_it_was_added(self):
         now = lost_tests.WORKING_TREE
         self.assertEqual(self.stretches("a", []), [("a", now)])
         self.assertEqual(self.stretches("a", ["b", "c"]), [("a", "b"), ("b", "c"), ("c", now)])
+        self.assertEqual(self.stretches("a", ["b"], end="c"), [("a", "b"), ("b", "c")])
 
     def test_before_there_were_reasons_nobody_is_asked_for_one(self):
         now = lost_tests.WORKING_TREE
@@ -132,6 +133,25 @@ class InARepository(unittest.TestCase):
         self.git("add", "--all", "--force")
         self.git("commit", "--quiet", "--message", "x")
         return self.git("rev-parse", "HEAD")
+
+    def test_what_a_pull_request_adds_is_the_line_of_its_branch(self):
+        first = self.commit({"a": "1"})
+        reasons = [self.commit({"a": text}) for text in ("2", "3")]
+        tip = self.commit({"b": "1"})
+        now = lost_tests.WORKING_TREE
+        self.assertEqual(lost_tests.way_from(first, "a"), (first, reasons, now))
+
+        def joined(*parents):
+            return self.git("commit-tree", f"{tip}^{{tree}}", *(f"-p{parent}" for parent in parents), "-m", "x")
+
+        # It is merged into what it began at, or into something newer.
+        newer = joined(first)
+        for base in (first, newer):
+            self.git("update-ref", "HEAD", joined(base, tip))
+            self.assertEqual(lost_tests.way_from(base, "a"), (first, reasons, tip))
+        # A branch that took in the newer one itself is no such merge.
+        self.git("update-ref", "HEAD", joined(tip, newer))
+        self.assertEqual(lost_tests.way_from(first, "a"), (first, reasons, now))
 
     def test_the_files_of_a_commit_stand_in_a_folder_with_all_revisions(self):
         first = self.commit({"a": "1", "ignored": "1", ".gitignore": "ignored"})

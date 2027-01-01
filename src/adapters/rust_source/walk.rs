@@ -2,14 +2,14 @@
 
 use proc_macro2::{Delimiter, Group, Ident, LineColumn, Span, TokenStream, TokenTree};
 
-use super::around::Around;
+use super::around::{Around, Block};
 use super::attributes::{Marks, built, files_named, marks, string};
 use super::calls::Call;
-use super::condition::{Built, arms};
+use super::condition::arms;
 use super::contract::{contract, of_each_method};
 use super::files::{self, Module};
 use super::items::{Attributed, Item, inner_attributes, items};
-use super::owner::{owner, takes_self};
+use super::owner::{Owner, takes_self};
 use super::text::{normalised, rows};
 use super::tokens::is_punct;
 use super::vocabulary::{TEST_PREFIX, Vocabulary, is_idle};
@@ -58,7 +58,7 @@ impl Walk<'_> {
     /// A file or a module, which can begin with a `#![cfg(…)]`.
     fn scope(&mut self, tokens: TokenStream, around: Around) {
         let all: Vec<_> = tokens.into_iter().collect();
-        let built = around.built.and(built(&inner_attributes(&all)));
+        let built = around.built.and_all(built(&inner_attributes(&all)));
         let inside = Around {
             built: &built,
             ..around
@@ -77,7 +77,7 @@ impl Walk<'_> {
     }
 
     fn item(&mut self, item: &Attributed, around: Around) {
-        let built = around.built.and(built(&item.of_statement));
+        let built = around.built.and_all(built(&item.of_statement));
         self.built_item(item, around.only_where(&built));
     }
 
@@ -85,12 +85,12 @@ impl Walk<'_> {
         let Attributed { above, item, .. } = item;
         match item {
             Item::Function { name, header, body } => {
-                self.function(name, body, above, around.at_function(takes_self(header)));
+                self.function(name, body, above, at_function(header, around));
             }
             Item::Signature { name, header } => {
-                self.signature(name, above, around.at_function(takes_self(header)));
+                self.signature(name, above, at_function(header, around));
             }
-            Item::Block { header, body } => self.block(&owner(header), body, above, around),
+            Item::Block { header, body } => self.block(Owner::of(header), body, above, around),
             Item::Module { name, body } => self.module(name, body, above, around),
             Item::File { name } => self.file(name, above, around),
             Item::Macro { path, name, body } => self.macro_call(path, name, body, around),
@@ -107,21 +107,19 @@ impl Walk<'_> {
                 name: &plain(name),
                 path: path.as_deref(),
             };
-            let (places, places_from_root) = (module.places(), module.places_from_root());
-            self.takes_in(places, places_from_root, &around.built.and([when]));
+            self.parts.push(Part {
+                places: module.places(),
+                places_from_root: module.places_from_root(),
+                is_like_a_root: path.is_some(),
+                when: around.built.and_all([when]),
+                because: self.because(),
+            });
         }
     }
 
-    fn takes_in(&mut self, places: Vec<String>, places_from_root: Vec<String>, built: &Built) {
-        let left_out = LeftOut {
-            ignored: built.leaves_out(),
-            because: format!("a `cfg` in {} covers its `mod`", self.file),
-        };
-        self.parts.push(Part {
-            places,
-            places_from_root,
-            left_out,
-        });
+    /// Why a file is left out that this one takes in.
+    fn because(&self) -> String {
+        format!("a `cfg` in {} covers its `mod`", self.file)
     }
 
     fn group(&mut self, group: &Group, around: Around) {
@@ -150,12 +148,15 @@ impl Walk<'_> {
     }
 
     /// An `impl` or a `trait`.
-    fn block(&mut self, owner: &str, body: &Group, attributes: &[&Group], around: Around) {
+    fn block(&mut self, owner: Owner, body: &Group, attributes: &[&Group], around: Around) {
         let inside = Around {
-            invariants: &of_each_method(attributes),
+            block: Block {
+                owner: &owner.written,
+                invariants: &of_each_method(attributes),
+            },
             ..around
         };
-        self.modules.push(owner.to_owned());
+        self.modules.push(owner.name);
         self.scope(body.stream(), inside);
         self.modules.pop();
     }
@@ -184,13 +185,14 @@ impl Walk<'_> {
         around: Around,
     ) -> Function {
         let marks = marks(attributes, self.vocabulary);
+        let runs = around.built.and_all([marks.runs.clone()]);
         let line = name.span().start().line;
         let name = plain(name);
         Function {
             is_test: is_test(&marks, around, &name),
             has_test_attribute: marks.is_test,
-            ignored: around.built.and([marks.runs.clone()]).leaves_out(),
-            should_panic: marks.should_panic,
+            ignored: runs.leaves_out(),
+            should_panic: marks.should_panic.how_often_in(&runs),
             place: Place {
                 file: self.file.to_owned(),
                 line,
@@ -199,9 +201,10 @@ impl Walk<'_> {
                 .function
                 .map_or_else(LeftOut::default, |_| LeftOut::always(IN_FUNCTION)),
             modules: self.modules.clone(),
+            owner: around.block.owner.to_owned(),
             cases: marks.cases,
             body: normalised(body),
-            contract: contract(attributes, around.invariants),
+            contract: contract(attributes, around.block.invariants, around.built),
             name,
             ..Function::default()
         }
@@ -244,7 +247,7 @@ impl Walk<'_> {
     fn cfg_if(&mut self, tokens: &[TokenTree], around: Around) {
         let arms = arms(tokens);
         for (condition, block) in arms.iter().flatten() {
-            let built = around.built.and([condition.clone()]);
+            let built = around.built.and_all([condition.clone()]);
             self.stream(block.stream(), around.only_where(&built));
         }
         if arms.is_none() {
@@ -268,7 +271,13 @@ impl Walk<'_> {
         {
             let path = string(path).map(|path| files::beside(self.file, &path));
             let places: Vec<_> = path.into_iter().collect();
-            self.takes_in(places.clone(), places, around.built);
+            self.parts.push(Part {
+                places: places.clone(),
+                places_from_root: places,
+                is_like_a_root: true,
+                when: around.built.clone(),
+                because: self.because(),
+            });
         }
     }
 
@@ -297,6 +306,14 @@ impl Walk<'_> {
 
     fn current(&mut self, around: Around) -> Option<&mut Function> {
         self.found.get_mut(around.function?)
+    }
+}
+
+/// What a function with this header stands in.
+fn at_function<'c>(header: &[TokenTree], around: Around<'c>) -> Around<'c> {
+    Around {
+        block: around.block.at_function(takes_self(header)),
+        ..around
     }
 }
 

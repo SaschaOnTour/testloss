@@ -63,6 +63,9 @@ fn a_class_that_says_it_holds_tests_does_whatever_its_base_says() {
     };
     assert_eq!(own("True"), NONE);
     assert_eq!(own("False"), IGNORED);
+    // What it says of those made of it is not for itself.
+    let for_others = "class TestBase:\n    __test__ = False\nclass TestA(TestBase):\n    def __init_subclass__(cls): pass\n    def test_a(self):\n        assert x\n";
+    assert_eq!(after(for_others), IGNORED);
 }
 
 /// `pytest` only warns of a class that it cannot make without arguments.
@@ -89,5 +92,48 @@ fn a_class_with_a_constructor_is_not_collected() {
         ],
         &NONE,
         with_base,
+    );
+}
+
+/// A base that only another class of the file runs.
+fn run_by(others: &str) -> Vec<String> {
+    let source = |others: &str| {
+        let base = "class Base:\n    def test_a(self):\n        assert x\n";
+        format!("import pytest\n{base}{others}\n")
+    };
+    edited(
+        "test_a.py",
+        &source("class TestA(Base): pass"),
+        &source(others),
+    )
+}
+
+#[test]
+fn a_test_runs_as_long_as_one_class_runs_it() {
+    each(
+        &[
+            "@pytest.mark.skip\nclass TestA(Base): pass",
+            "class TestA(Base):\n    __test__ = False",
+            "class TestA(Base): pass\nTestA.__test__ = False",
+            "class TestA(Base):\n    def __init__(self): pass",
+            "class Renamed(Base): pass",
+            // It has another thing of that name.
+            "class TestA(Base):\n    test_a = None",
+            "class Between(Base):\n    test_a = None\nclass TestA(Between): pass",
+            "class Between(Base): pass\nclass Renamed(Between): pass",
+            "",
+        ],
+        &["test_ignored test_a test_a.py:3 new"],
+        run_by,
+    );
+    each(
+        &[
+            "class TestB(Base): pass",
+            "class Between(Base): pass\nclass TestB(Between): pass",
+            "@pytest.mark.skip\nclass TestA(Base): pass\nclass TestB(Base): pass",
+            "class Renamed(Base, unittest.TestCase): pass",
+        ],
+        &NONE,
+        run_by,
     );
 }

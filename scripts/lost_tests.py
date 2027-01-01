@@ -2,9 +2,10 @@
 """Asks for a reason for each test and assertion that was lost since a revision: lost_tests.py REV
 
 The reasons stand in docs/lost-tests.md, one line each. A reason names a loss as it was found when it
-was written, and a later change can move the file or go on with the test. So the way from the revision
-to the working tree is judged in stretches, each up to the next commit that added a reason, and in each
-only the reasons count that it added. Whether a reason is true is for the review to say.
+was written, and a later change can move the file or go on with the test. So the way from the revision to
+the working tree, or to the end of a branch that is merged for a test, is judged in stretches, each up to
+the next commit that added a reason, and in each only the reasons count that it added. Whether a reason is
+true is for the review to say.
 
 Two versions of testloss look at a stretch: the one at its end, and the one at its beginning. A change
 that breaks how losses are found could hide its own from the first, but not from the second."""
@@ -150,13 +151,25 @@ def text_at(revision, path):
     return output(["git", "show", f"{revision}:{path}"]) if is_there else ""
 
 
-def stretches(revision, changed, has_reasons):
-    """The way to the working tree as pairs of its ends. `changed` are the commits on it that changed the
-    file with the reasons, the oldest first. Before there was one nobody was asked for any."""
-    ends = [revision, *changed]
-    while ends and not has_reasons(ends[0]):
-        ends.pop(0)
-    return list(zip(ends, [*ends[1:], WORKING_TREE]))
+def way_from(revision, path):
+    """Where the change begins, its commits that changed the file at `path`, the oldest first, and its end. A
+    pull request is tested as a merge of its branch into the revision. What it adds is then that branch."""
+    begins, tip, end = revision, "HEAD", WORKING_TREE
+    parents = output(["git", "rev-parse", "HEAD^@"]).split()
+    if len(parents) == 2 and parents[0] == output(["git", "rev-parse", f"{revision}^{{commit}}"]).strip():
+        tip = end = parents[1]
+        begins = output(["git", "merge-base", *parents]).strip()
+    changed = output(["git", "log", "--first-parent", "--reverse", "--format=%H", f"{begins}..{tip}", "--", path])
+    return begins, changed.split(), end
+
+
+def stretches(way, has_reasons):
+    """The way as pairs of its ends. Before there was a file with reasons nobody was asked for any."""
+    begins, changed, end = way
+    starts = [begins, *changed]
+    while starts and not has_reasons(starts[0]):
+        starts.pop(0)
+    return list(zip(starts, [*starts[1:], end]))
 
 
 def judge(start, end, folder):
@@ -189,8 +202,7 @@ def altogether(revision):
 
 
 def main(revision):
-    changed = output(["git", "log", "--first-parent", "--reverse", "--format=%H", f"{revision}..HEAD", "--", REASONS])
-    way = stretches(revision, changed.split(), lambda commit: text_at(commit, REASONS) != "")
+    way = stretches(way_from(revision, REASONS), lambda commit: text_at(commit, REASONS) != "")
     is_red = False
     for start, end in way:
         faults, added = judge_stretch(start, end)
@@ -198,7 +210,8 @@ def main(revision):
         name = "the working tree" if end is WORKING_TREE else end[:7]
         print(f"From {start[:7]} to {name}:")
         print("\n".join(f"  {line}" for line in faults or added or ["no test and no assertion was lost"]))
-    if len(way) > 1:
+    # What only the merge itself lost stands in no stretch.
+    if way and way != [(revision, WORKING_TREE)]:
         print(f"Altogether since {revision[:7]}, for the review:", *altogether(revision), sep="\n")
     if is_red:
         print(f"{REASONS} says how a reason is given. If a loss was not meant, bring the test back.")

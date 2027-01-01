@@ -25,7 +25,7 @@ fn names_what_it_is_no_more(Pair { before, after }: Pair, is_named: impl Fn(Kind
     let is_no_test = before.is_test && !after.is_test;
     let is_left_out = left_out(after) > left_out(before) || lost_its_call(before, after);
     let is_left_out = before.is_test && is_left_out;
-    let may_return = before.should_panic && !after.should_panic;
+    let may_return = after.should_panic < before.should_panic;
     (!is_no_test || is_named(Kind::TestAttributeLost))
         && (!is_left_out || is_named(Kind::TestIgnored))
         && (!may_return || is_named(Kind::ShouldPanicLost))
@@ -119,7 +119,7 @@ fn ignored(Pair { before, after }: Pair) -> Option<Finding> {
 }
 
 fn should_panic_lost(Pair { before, after }: Pair) -> Option<Finding> {
-    let lost = before.should_panic && !after.should_panic;
+    let lost = after.should_panic < before.should_panic;
     lost.then(|| on(after, Kind::ShouldPanicLost))
 }
 

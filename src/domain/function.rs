@@ -23,6 +23,15 @@ pub(crate) enum Ignored {
     Always,
 }
 
+/// In how many runs of a test something holds. The order is the comparison: less is worse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Often {
+    #[default]
+    Never,
+    Sometimes,
+    Always,
+}
+
 /// What an assertion holds the code to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Says {
@@ -52,6 +61,9 @@ pub(crate) struct Function {
     pub(crate) place: Place,
     /// What it stands in, outermost first: inline modules, classes, and what an `impl` or `trait` is for.
     pub(crate) modules: Vec<String>,
+    /// What an `impl` is for, as it is written. The last of the `modules` is only the name of it, which stays
+    /// the same when the type gets another parameter or moves.
+    pub(crate) owner: String,
     /// By its attribute, by standing in `proptest!`, by its name, or as the call of a helper that
     /// the configuration names.
     pub(crate) is_test: bool,
@@ -61,7 +73,7 @@ pub(crate) struct Function {
     /// Whether something other than a mark leaves it out.
     pub(crate) left_out: LeftOut,
     pub(crate) called: Called,
-    pub(crate) should_panic: bool,
+    pub(crate) should_panic: Often,
     pub(crate) assertions: Vec<Assertion>,
     /// What `#[requires]`, `#[ensures]` and `#[invariant]` ask for. These are not among the assertions.
     pub(crate) contract: Vec<Clause>,

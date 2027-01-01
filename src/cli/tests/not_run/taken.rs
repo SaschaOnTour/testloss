@@ -26,6 +26,7 @@ const TAKEN: &[&str] = &[
     "test_a: int = 1",
     "test_a = pytest.mark.skip(test_a)",
     "test_a = pytest.mark.skip(reason='y')(test_a)",
+    "if True:\n    test_a = None",
     // Only in some runs.
     "if y:\n    test_a = None",
     "if y:\n    def test_a(): pass",
@@ -39,6 +40,11 @@ const NOT_TAKEN: &[&str] = &[
     "test_a = wrapped(test_a, test_a)",
     "if y:\n    test_a = wrapped(test_a)",
     "test_b = test_a",
+    // It gives the name no value.
+    "test_a: object",
+    "if False:\n    test_a = None",
+    "if False:\n    del test_a",
+    "if y:\n    if False:\n        def test_a(): pass",
     "test_a.y = 1",
     "test_a.y[0] = 1",
     "print(test_a)",
@@ -61,7 +67,9 @@ fn a_name_given_away_in_each_run_is_more_than_in_some() {
     let after = |behind: &str| kinds(&edited("test_a.py", &test(""), &test(behind)));
     assert_eq!(after("test_a = None"), IGNORED);
     assert_eq!(after("test_a = None\nif y:\n    test_a = None"), IGNORED);
+    assert_eq!(after("if True:\n    test_a = None"), IGNORED);
     assert_eq!(after("if y:\n    test_a = None"), NONE);
+    assert_eq!(after("for test_a in y: pass"), NONE);
 }
 
 #[test]

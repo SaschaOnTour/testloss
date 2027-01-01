@@ -38,28 +38,29 @@ impl<'a> Said<'a> {
     /// How far it switches all its tests off.
     pub(super) fn of_all(&self) -> Ignored {
         self.of_marks()
-            .max(self.of_test_variable().unwrap_or_default())
+            .max(self.of_test_variable_at(None).unwrap_or_default())
     }
 
-    /// How far its `__test__` does, if it has one.
-    pub(super) fn of_test_variable(&self) -> Option<Ignored> {
-        self.variables.get(&(None, HOLDS_TESTS)).copied()
+    /// How far its `__test__` does, or that of what has this name in it, if there is one.
+    pub(super) fn of_test_variable_at(&self, name: Option<&str>) -> Option<Ignored> {
+        self.variables.get(&(name, HOLDS_TESTS)).copied()
+    }
+
+    /// How far the marks do that are given to what has this name in it.
+    pub(super) fn of_marks_at(&self, name: Option<&str>) -> Ignored {
+        self.variable(name, MARKS_OF_ALL)
     }
 
     /// How far its marks do.
     pub(super) fn of_marks(&self) -> Ignored {
-        self.variable(None, MARKS_OF_ALL).max(self.given_up)
+        self.of_marks_at(None).max(self.given_up)
     }
 
     /// How far it switches off what stands in it by this name.
     pub(super) fn of_name(&self, name: &str) -> Ignored {
-        let marks = self.variable(Some(name), MARKS_OF_ALL);
-        marks.max(self.variable(Some(name), HOLDS_TESTS))
-    }
-
-    /// Whether it says for certain that there are tests: in itself, or in the class of this name.
-    pub(super) fn holds_tests(&self, class: Option<&str>) -> bool {
-        self.variables.get(&(class, HOLDS_TESTS)) == Some(&Ignored::Never)
+        let variable = self.of_test_variable_at(Some(name));
+        self.of_marks_at(Some(name))
+            .max(variable.unwrap_or_default())
     }
 
     fn variable(&self, of: Option<&str>, name: &str) -> Ignored {

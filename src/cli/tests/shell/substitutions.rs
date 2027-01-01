@@ -19,6 +19,9 @@ fn a_script_with_wrong_commands_in_a_substitution_is_an_error() {
         "echo \"$(case x in (a) if ;; b) c ;; esac)\"",
         "echo \"$(case; x)\"",
         "x=$(A=<(y); if)",
+        "echo $(x=<(if))",
+        "echo $(echo $(x=<(if)))",
+        "echo $(x=<(y=<(if)))",
         "x=$(A=<(y) z; echo $(if))",
         "x=$(if; A=<(y) z)",
         "x=$(A=<(y) z; cat <(if))",
@@ -63,7 +66,7 @@ fn what_bash_reads_only_when_it_runs_is_no_error() {
         "echo \"next: $(case $x in a) echo b ;; *) echo c ;; esac).\"",
         "echo \"$(if y; then case $x in a | b) echo b ;; esac; fi)\"",
         "echo \"$(case $x in (a) case y in b) z ;; esac ;; esac)\"",
-        "x=$(A=<(y $(z) (w)) B=<(y) z)",
+        "x=$(A=<(y $(z); (w)) B=<(y) z)",
         "x=$(echo ä; A=<(ö) B=<(ü) z) || y \"${x:0:200}\"",
     ] {
         assert_eq!(code(script), 0, "{script}");
@@ -91,4 +94,14 @@ fn commands_that_stand_too_deep_in_each_other_are_an_error() {
         run.stderr
     );
     assert_eq!(code(&nested(2_000)), 2);
+    // A value that is a process counts as one more.
+    let value = |depth: usize| {
+        nested(depth)
+            .replacen("$(echo ", "$(A=<(echo ", 1)
+            .replacen(')', "))", 1)
+    };
+    assert_eq!(code(&value(15)), 0);
+    assert_eq!(code(&value(16)), 2);
+    // One among the arguments does not: the parser reads it with them.
+    assert_eq!(code(&nested(16).replace('x', "<(x)")), 0);
 }

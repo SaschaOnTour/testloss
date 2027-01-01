@@ -6,17 +6,28 @@ use proc_macro2::{Group, TokenStream};
 use super::attributes::{Attribute, set};
 use super::conjuncts::conjuncts;
 use super::text::{as_written, normalised};
-use crate::domain::contract::{Checked, Clause, Duty};
+use crate::domain::condition::{Condition, DEBUG_ASSERTIONS, TEST};
+use crate::domain::contract::{Clause, Duty};
 
-/// The crate whose contracts only a proof looks at.
+/// The crate whose contracts only a proof looks at, and the name that is set for one.
 const PROVER: &str = "kani";
 
-/// The contract that these attributes and the invariants around make, each condition once and in an order of
-/// its own.
-pub(super) fn contract(attributes: &[&Group], invariants: &[Clause]) -> Vec<Clause> {
+/// The contract that these attributes and the invariants around make of a function that is `built` there,
+/// each condition once and in an order of its own.
+pub(super) fn contract(
+    attributes: &[&Group],
+    invariants: &[Clause],
+    built: &Condition,
+) -> Vec<Clause> {
     let own = set(attributes);
     let own = own.iter().flat_map(clauses);
-    let mut all: Vec<_> = invariants.iter().cloned().chain(own).collect();
+    let all = invariants.iter().cloned().chain(own);
+    // Where the function is not there, no condition is missing.
+    let all = all.map(|one| Clause {
+        there: one.there.or(built.clone().opposite()),
+        ..one
+    });
+    let mut all: Vec<_> = all.collect();
     all.sort();
     all.dedup_by(|one, other| one.text == other.text);
     all
@@ -24,7 +35,8 @@ pub(super) fn contract(attributes: &[&Group], invariants: &[Clause]) -> Vec<Clau
 
 /// What of it the functions in an `impl` have to keep that the attributes stand above.
 pub(super) fn of_each_method(attributes: &[&Group]) -> Vec<Clause> {
-    let mut clauses = contract(attributes, &[]);
+    let set = set(attributes);
+    let mut clauses: Vec<_> = set.iter().flat_map(self::clauses).collect();
     clauses.retain(|clause| clause.duty == Duty::Both);
     clauses
 }
@@ -32,9 +44,9 @@ pub(super) fn of_each_method(attributes: &[&Group]) -> Vec<Clause> {
 fn clauses(attribute: &Attribute) -> Vec<Clause> {
     let name = attribute.written.name();
     let (kind, checked) = match name.split_once('_') {
-        Some(("debug", kind)) => (kind, Checked::InDebugBuilds),
-        Some(("test", kind)) => (kind, Checked::InTests),
-        _ => (name.as_str(), Checked::Everywhere),
+        Some(("debug", kind)) => (kind, Condition::named(DEBUG_ASSERTIONS)),
+        Some(("test", kind)) => (kind, Condition::named(TEST)),
+        _ => (name.as_str(), Condition::ALWAYS),
     };
     let duty = match kind {
         "requires" => Duty::Caller,
@@ -44,24 +56,17 @@ fn clauses(attribute: &Attribute) -> Vec<Clause> {
     };
     let path = attribute.written.path();
     let is_proof = path.first().is_some_and(|first| *first == PROVER);
-    let name = if is_proof {
-        format!("{PROVER}::{name}")
+    let (name, checked) = if is_proof {
+        (format!("{PROVER}::{name}"), Condition::named(PROVER))
     } else {
-        name
+        (name.clone(), checked)
     };
+    let there = attribute.there.clone().and(checked);
     let under = |text: fn(TokenStream) -> String| {
         let conditions = attribute.under.iter().cloned().map(text);
         conditions.collect::<Vec<_>>().join(", ")
     };
     let (under, under_as_written) = (under(normalised), under(as_written));
-    let checked = match (under.as_str(), checked) {
-        _ if is_proof => None,
-        ("", checked) => Some(checked),
-        ("test", Checked::Everywhere) => Some(Checked::InTests),
-        ("debug_assertions", Checked::Everywhere) => Some(Checked::InDebugBuilds),
-        _ => None,
-    };
-    let checked = checked.unwrap_or_else(|| Checked::Where(format!("{name} {under}")));
     let written = |under: &str, condition: &str| match under {
         "" => format!("{name}({condition})"),
         under => format!("cfg_attr({under}, {name}({condition}))"),
@@ -69,7 +74,7 @@ fn clauses(attribute: &Attribute) -> Vec<Clause> {
     let conditions = attribute.written.arguments().map(conjuncts);
     let clauses = conditions.into_iter().flatten().map(|condition| Clause {
         duty,
-        checked: checked.clone(),
+        there: there.clone(),
         text: written(&under, &condition.text),
         shown: written(&under_as_written, &condition.shown),
         condition: condition.text,

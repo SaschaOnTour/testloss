@@ -78,3 +78,32 @@ fn a_contract_that_is_checked_in_fewer_builds_is_reported() {
         assert_eq!(changed(after, before), NONE, "{after} {before}");
     }
 }
+
+/// What only a released program checks is a contract as well, though no test sees it.
+#[test]
+fn a_contract_outside_the_tests_counts() {
+    let production = "#[cfg_attr(not(test), ensures(a))]";
+    let gone = ["gone: cfg_attr(not(test), ensures(a))"];
+    assert_eq!(changed(production, ""), gone);
+    let asked = "#[cfg_attr(not(test), requires(a))]";
+    let new = ["new: cfg_attr(not(test), requires(a))"];
+    assert_eq!(changed("", asked), new);
+    // In no build at all.
+    assert_eq!(changed("#[cfg_attr(any(), ensures(a))]", ""), NONE);
+    assert_eq!(changed("", "#[cfg_attr(any(), requires(a))]"), NONE);
+}
+
+/// Conditions that leave out no build in which the function is there.
+#[test]
+fn a_contract_that_every_build_still_checks_is_none_that_was_lost() {
+    for after in [
+        "#[cfg_attr(all(), ensures(a))]",
+        "#[cfg_attr(unix, ensures(a))] #[cfg_attr(not(unix), ensures(a))]",
+        "#[cfg_attr(test, ensures(a))] #[cfg_attr(not(test), debug_ensures(a), ensures(a))]",
+        "#[cfg(unix)] #[cfg_attr(unix, ensures(a))]",
+    ] {
+        assert_eq!(changed("#[ensures(a)]", after), NONE, "{after}");
+    }
+    let proof = "#[cfg_attr(kani, kani::ensures(a))]";
+    assert_eq!(changed("#[kani::ensures(a)]", proof), NONE);
+}

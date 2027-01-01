@@ -86,7 +86,7 @@ fn a_class_that_pytest_does_not_collect_does_not_run() {
     assert_eq!(edited("test_a.py", &old, &class("HelperA()")), off);
     assert_eq!(
         reasons(&[("test_a.py", &old)], &[("test_a.py", &class("A"))]),
-        ["pytest does not collect a class A that has no base"]
+        ["pytest does not collect a class A, and none that it does is made of it"]
     );
     assert_eq!(edited("test_a.py", &old, &class("HelperA(TestCase)")), NONE);
     let shared = format!("{}class TestB(HelperA, TestCase): pass\n", class("HelperA"));

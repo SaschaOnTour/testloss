@@ -1,6 +1,7 @@
 //! The comparison without any language, and the contracts themselves.
 
 mod choice;
+mod condition;
 mod contract;
 mod contracts;
 mod joins;
@@ -9,11 +10,13 @@ mod pairing;
 mod reach;
 mod renames;
 mod small_inputs;
+mod taken_in;
 
 use super::compare::compare;
-use super::contract::{Checked, Clause, Duty};
+use super::condition::Condition;
+use super::contract::{Clause, Duty};
 use super::finding::{Count, Finding, Kind, Revision, Unit, all_fell};
-use super::function::{Assertion, Function, Ignored, Place, Says};
+use super::function::{Assertion, Function, Ignored, Often, Place, Says};
 use super::losses::{Helpers, of_pair, vanished_test};
 use super::multiset::Multiset;
 use super::pairing::{Pair, pair};
@@ -26,12 +29,12 @@ fn assertion(text: &str) -> Assertion {
     }
 }
 
-fn clause(duty: Duty, condition: &str, checked: Checked) -> Clause {
-    let text = format!("{duty:?} {checked:?} {condition}");
+fn clause(duty: Duty, condition: &str, there: Condition) -> Clause {
+    let text = format!("{duty:?} {there:?} {condition}");
     Clause {
         duty,
         condition: condition.to_owned(),
-        checked,
+        there,
         shown: text.clone(),
         text,
     }
@@ -112,7 +115,7 @@ fn the_order_in_which_functions_are_read_decides_nothing() {
 #[test]
 fn a_function_can_lose_everything_at_once() {
     let before = Function {
-        should_panic: true,
+        should_panic: Often::Always,
         ..test("a", "a", 1, &["x"])
     };
     let after = Function {

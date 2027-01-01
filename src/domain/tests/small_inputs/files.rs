@@ -4,6 +4,7 @@ use super::{WAYS, each_two, function, lists};
 use crate::domain::files::{File, data, snapshot_body, snapshots};
 use crate::domain::function::{Ignored, LeftOut};
 use crate::domain::source::{ByFile, Part, Source, functions, taken_in};
+use crate::domain::tests::taken_in::when;
 
 #[test]
 fn every_small_text_keeps_the_contract_of_the_snapshot_header() {
@@ -95,7 +96,9 @@ fn every_way_three_files_take_each_other_in_keeps_the_contracts() {
                     way.map(|ignored| Part {
                         places: vec!["none".to_owned(), (*other).to_owned()],
                         places_from_root: vec![(*other).to_owned(), "none".to_owned()],
-                        left_out: left_out(ignored),
+                        is_like_a_root: false,
+                        when: when(ignored),
+                        because: String::new(),
                     })
                 })
                 .collect(),

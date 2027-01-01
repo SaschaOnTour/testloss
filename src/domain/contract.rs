@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use contracts::ensures;
 use serde::Serialize;
 
+use super::condition::Condition;
 use super::function::Function;
 use super::pairing::{Pair, is_related};
 
@@ -21,36 +22,14 @@ pub(crate) enum Duty {
     Both,
 }
 
-/// Where a condition is checked, what covers others before them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Checked {
-    Everywhere,
-    /// Where debug assertions are, and so in tests as well.
-    InDebugBuilds,
-    InTests,
-    /// In a proof, or under another condition of the build: nobody knows whether that is ever met.
-    Where(String),
-}
-
-impl Checked {
-    /// Whether all that is checked there is checked here too.
-    #[ensures(ret || self != there && *self != Self::Everywhere)]
-    #[ensures(!ret || self <= there, "no two places cover each other")]
-    fn covers(&self, there: &Self) -> bool {
-        match (self, there) {
-            (Self::Everywhere, _) | (Self::InDebugBuilds, Self::InTests) => true,
-            (here, there) => here == there,
-        }
-    }
-}
-
 /// One condition of a contract. Of several that `&&` joins each is one by itself.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Clause {
     pub(crate) duty: Duty,
     /// The condition, without what formatting and comments change.
     pub(crate) condition: String,
-    pub(crate) checked: Checked,
+    /// The builds in which it is checked.
+    pub(crate) there: Condition,
     /// The attribute with this condition alone.
     pub(crate) text: String,
     /// The same as its author wrote it, for the report.
@@ -65,9 +44,12 @@ pub(crate) struct Weakened {
 }
 
 impl Clause {
-    /// Whether the other one says the same and is checked wherever this one is.
-    fn is_kept_by(&self, other: &Self) -> bool {
-        self.says_the_same_as(other) && other.checked.covers(&self.checked)
+    /// Whether the others say the same, and one of them does wherever this one is checked.
+    fn is_kept_by(&self, others: &[Self]) -> bool {
+        let same = others.iter().filter(|other| self.says_the_same_as(other));
+        let there = same.map(|other| other.there.clone()).reduce(Condition::or);
+        // Most of them did not change, and that is seen at once.
+        there.is_some_and(|there| self.there == there || self.there.implies(&there))
     }
 
     fn says_the_same_as(&self, other: &Self) -> bool {
@@ -76,27 +58,32 @@ impl Clause {
 }
 
 /// How the contract of a function that is still there became weaker: a condition is gone or no longer checked
-/// wherever it was, or the function asks more of its callers. That needs a function that they called before, and not
-/// only another one of its name.
+/// wherever it was, or the function asks more of its callers.
 #[ensures(ret.is_some() == asks_for_less(pair))]
 #[ensures(ret.as_ref().is_none_or(|one| !one.gone.is_empty() || !one.new.is_empty()))]
 #[ensures(ret.as_ref().is_none_or(|one| are_shown_in(&one.gone, pair.before) && are_shown_in(&one.new, pair.after)))]
 pub(crate) fn weakened(pair: Pair) -> Option<Weakened> {
     let (before, after) = (&pair.before.contract, &pair.after.contract);
-    let gone = before
-        .iter()
-        .filter(|old| !after.iter().any(|new| old.is_kept_by(new)));
+    let gone = before.iter().filter(|old| !old.is_kept_by(after));
     let gone: Vec<_> = gone.collect();
-    let is_known = |new: &Clause| before.iter().any(|old| old.says_the_same_as(new));
-    let mut demands = after.iter().filter(|new| new.duty == Duty::Caller);
-    let asks_more = demands.any(|new| !is_known(new));
     let new = after
         .iter()
         .filter(|new| !before.iter().any(|old| old.text == new.text));
-    (asks_more && is_the_same(pair) || !gone.is_empty()).then(|| Weakened {
+    (!gone.is_empty() || asks_more_of_callers(pair)).then(|| Weakened {
         gone: shown(gone),
         new: shown(new),
     })
+}
+
+/// Whether callers have a duty they did not have. That needs a function that they called before, and not only
+/// another one of its name.
+fn asks_more_of_callers(pair: Pair) -> bool {
+    let demands = |function: &Function| -> BTreeSet<String> {
+        let clauses = function.contract.iter();
+        let clauses = clauses.filter(|one| one.duty == Duty::Caller);
+        clauses.map(|one| one.condition.clone()).collect()
+    };
+    !demands(pair.after).is_subset(&demands(pair.before)) && is_the_same(pair)
 }
 
 fn shown<'c>(clauses: impl IntoIterator<Item = &'c Clause>) -> Vec<String> {
@@ -111,27 +98,9 @@ pub(super) fn are_shown_in(conditions: &[String], function: &Function) -> bool {
 }
 
 /// Whether something is no longer checked wherever it was, or callers have a duty they had not.
-pub(super) fn asks_for_less(Pair { before, after }: Pair) -> bool {
-    // Who has to see to what, as far as it is checked there.
-    let checked = |contract: &[Clause], there: &Checked| -> BTreeSet<(Duty, String)> {
-        let clauses = contract.iter().filter(|one| one.checked.covers(there));
-        clauses
-            .map(|one| (one.duty, one.condition.clone()))
-            .collect()
-    };
-    let keeps_all = before.contract.iter().all(|one| {
-        let there = &one.checked;
-        checked(&before.contract, there).is_subset(&checked(&after.contract, there))
-    });
-    let demands = |function: &Function| -> BTreeSet<String> {
-        let clauses = function
-            .contract
-            .iter()
-            .filter(|one| one.duty == Duty::Caller);
-        clauses.map(|one| one.condition.clone()).collect()
-    };
-    let asks_more = !demands(after).is_subset(&demands(before));
-    !keeps_all || asks_more && is_the_same(Pair { before, after })
+pub(super) fn asks_for_less(pair: Pair) -> bool {
+    let (before, after) = (&pair.before.contract, &pair.after.contract);
+    before.iter().any(|one| !one.is_kept_by(after)) || asks_more_of_callers(pair)
 }
 
 /// Whether there is more to say so than the name: where it stands, its body, or what both check.

@@ -2,6 +2,7 @@
 //! commands there (INV-7).
 
 use std::io::Cursor;
+use std::ops::Range;
 
 use brush_parser::ast::Program;
 use brush_parser::{ParseError, Parser, ParserOptions, SourcePosition, Token, tokenize_str};
@@ -50,28 +51,32 @@ fn wrong_substitution(tokens: &[Token], depth: usize) -> Option<((usize, usize),
     substitutions(tokens)
         .into_iter()
         .find_map(|(token, commands)| {
-            let cause = if depth == DEEPEST {
-                Some(TOO_DEEP.to_owned())
-            } else {
-                wrong_commands(&commands, depth)
-            };
-            Some((line_and_column(&token.location().start), cause?))
+            let cause = wrong_commands(&commands, depth)?;
+            Some((line_and_column(&token.location().start), cause))
         })
 }
 
-/// Why these commands are no shell. Two forms are right that the parser cannot read, so what it refuses
-/// is given to it once more with these written in another way.
+/// Why these commands are no shell. Two forms are right that the parser cannot read, so it is given
+/// them written in another way, and what was left out of them by itself.
 fn wrong_commands(commands: &str, depth: usize) -> Option<String> {
-    let refused = parsed(commands).err();
-    let readable = refused.map(|_| readable(commands));
-    let commands = readable.as_deref().unwrap_or(commands);
+    if depth == DEEPEST {
+        return Some(TOO_DEEP.to_owned());
+    }
+    let (plain, processes) = without_processes(commands);
+    let mut processes = processes.iter();
+    wrong_as_read(&readable(plain), depth + 1)
+        .or_else(|| processes.find_map(|one| wrong_commands(one, depth + 1)))
+}
+
+/// The same for commands that the parser can read if they are right.
+fn wrong_as_read(commands: &str, depth: usize) -> Option<String> {
     match parsed(commands) {
         // Only what was cut off is missing.
         Err(ParseError::ParsingAtEndOfInput) if commands.ends_with(CUT_OFF) => None,
         Err(error) => Some(cause_of(&error)),
         Ok(_) => {
             let tokens = tokenize_str(commands).unwrap_or_default();
-            wrong_substitution(&tokens, depth + 1).map(|(_, cause)| cause)
+            wrong_substitution(&tokens, depth).map(|(_, cause)| cause)
         }
     }
 }
@@ -84,10 +89,8 @@ fn parsed(source: &str) -> Result<Program, ParseError> {
 /// What is missing where the parser took the `)` of a pattern for the end of the `$(…)`.
 const CUT_OFF: &str = ") :;; esac";
 
-/// The commands as the parser can read them: a `case` that ends with its first pattern is completed, and
-/// an `x=<(…)` has no value.
-fn readable(commands: &str) -> String {
-    let plain = without_processes(commands);
+/// The commands as the parser can read them: a `case` that ends with its first pattern is completed.
+fn readable(plain: String) -> String {
     let completed = format!("{plain}{CUT_OFF}");
     let is_cut_off = match parsed(&completed) {
         Ok(_) => true,
@@ -96,28 +99,31 @@ fn readable(commands: &str) -> String {
     if is_cut_off { completed } else { plain }
 }
 
-/// The commands without the value of each `x=<(…)`.
-fn without_processes(commands: &str) -> String {
+/// The commands without the value of each `x=<(…)`, and the commands in these values.
+fn without_processes(commands: &str) -> (String, Vec<&str>) {
     let tokens = tokenize_str(commands).unwrap_or_default();
-    let mut plain = String::new();
+    let (mut plain, mut processes) = (String::new(), Vec::new());
     let mut written = 0;
     let mut rest = &tokens[..];
     while let [_, others @ ..] = rest {
         rest = if let Some(process) = Process::assigned_by(rest) {
             plain.push_str(&commands[written..process.start]);
             written = process.end;
+            processes.push(&commands[process.within]);
             process.behind
         } else {
             others
         };
     }
-    plain + &commands[written..]
+    (plain + &commands[written..], processes)
 }
 
 /// A `<(…)`, from where to where it goes, and what follows it.
 struct Process<'t> {
     start: usize,
     end: usize,
+    /// Where the commands in it stand.
+    within: Range<usize>,
     behind: &'t [Token],
 }
 
@@ -140,6 +146,7 @@ impl<'t> Process<'t> {
         Some(Self {
             start: less.location().start.byte_offset,
             end: end.location().end.byte_offset,
+            within: open.location().end.byte_offset..end.location().start.byte_offset,
             behind: within.as_slice(),
         })
     }

@@ -18,11 +18,14 @@ Whether one condition asks for more than another cannot be told in general.
 - A function without a body, as in a trait, can have a contract too, but is never a test.
 - A condition that is gone is a loss, also one of `requires`: a function may well be right for more than
   before, but a check that was there is made no more, and the finding is a question and no verdict.
-- A condition has to be checked wherever it was. `ensures` is checked everywhere, `debug_ensures` in debug builds
-  and so in tests, `test_ensures` in tests. Where it is checked under another `cfg_attr`, or with `kani`, makes up
-  for no other place.
+- A condition has to be checked in each build in which it was. `debug_ensures` is one under
+  `cfg(debug_assertions)`, `test_ensures` one under `cfg(test)`, and `kani::ensures` one under `cfg(kani)`, so
+  the conditions of a build are compared as such (`src/domain/condition.rs`) and not by their names. Tests are
+  taken to have debug assertions. Builds without tests count too: a contract under `cfg(not(test))` is one that
+  the program of the user keeps.
 - A method belongs to what its `impl` or `trait` is for, as a function does to its module. Otherwise a namesake of
-  another type, often with the same body, would take its place. An `#[invariant]` at an `impl` is one of each
+  another type, often with the same body, would take its place. The type as it is written goes first, with its
+  path and arguments, and then its name alone, since a type may move or get another parameter. An `#[invariant]` at an `impl` is one of each
   method with `self`, as `contracts` has it.
 - A new `requires` is a loss, since callers have to see to more. A new `ensures` or `invariant` is none.
 - A condition that was changed is one that is gone and one that is new. The report shows both as they stand

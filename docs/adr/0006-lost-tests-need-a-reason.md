@@ -25,6 +25,12 @@ with the test. So a longer history is judged in stretches, each up to the next c
 file, with the two versions of its ends. What was green when it was written stays green. What is lost
 over the whole of it is shown beside that and turns nothing red.
 
+A pull request is tested as a merge of its branch into the base. Seen from there its commits are one
+step, so the stretches follow the branch, from where it began to its last commit. A branch that took in the
+base midway has commits from before that, which are judged against the newer base; rebase such a one.
+What only the merge itself lost, by the way a conflict was solved, belongs to no commit of the branch. It stands in
+the list of all that is lost since the base, which is for the review and turns nothing red.
+
 The file belongs to the gate. `testloss` does not read it, and its report always shows every loss.
 
 ## Consequences
