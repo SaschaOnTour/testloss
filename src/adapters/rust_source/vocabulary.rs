@@ -2,8 +2,9 @@
 
 use proc_macro2::{Group, TokenTree};
 
-use super::branches::truth;
+use super::flow::truth;
 use super::items::is_punct;
+use crate::domain::choice::Ways;
 use crate::domain::function::Says;
 
 const TEST_ATTRIBUTES: [&str; 3] = ["test", "wasm_bindgen_test", "rstest"];
@@ -11,6 +12,23 @@ const TEST_ATTRIBUTES: [&str; 3] = ["test", "wasm_bindgen_test", "rstest"];
 pub(super) const TEST_PREFIX: &str = "test_";
 /// As names these are the macros that hold no value against another.
 const ASSERTION_PREFIXES: [&str; 3] = ["assert", "debug_assert", "prop_assert"];
+
+/// The macros of the standard library that never come back.
+const PANICS: [&str; 4] = ["panic", "todo", "unimplemented", "unreachable"];
+/// Those after which the code goes on in any case, beside the ones that assert.
+const GOES_ON: [&str; 11] = [
+    "dbg",
+    "eprint",
+    "eprintln",
+    "format",
+    "matches",
+    "print",
+    "println",
+    "thread_local",
+    "vec",
+    "write",
+    "writeln",
+];
 
 /// The names the project adds to the known ones.
 #[derive(Debug, Default)]
@@ -31,13 +49,30 @@ impl Vocabulary {
             || self.assertions.iter().any(|a| a == name)
     }
 
-    /// What an assertion macro says. `assert_eq!(x, true)` says no more than `assert!(x)`.
+    /// What an assertion macro says. `assert_eq!(x, true)` says no more than `assert!(x)`, and `assert_ne!`
+    /// leaves open what the value is.
     pub(super) fn macro_says(name: &str, arguments: &Group) -> Says {
-        if ASSERTION_PREFIXES.contains(&name) || has_bool_argument(name, arguments) {
+        if ASSERTION_PREFIXES.contains(&name)
+            || name.ends_with("_ne")
+            || has_bool_argument(name, arguments)
+        {
             Says::ThatAConditionHolds
         } else {
             Says::WhatAValueIs
         }
+    }
+}
+
+/// How a macro ends, as far as its name says it. One that is not known can hold a `break` that is not
+/// seen.
+pub(super) fn end_of_macro(name: &str) -> Ways {
+    let asserts = ASSERTION_PREFIXES.iter().any(|p| name.starts_with(p));
+    if PANICS.contains(&name) {
+        Ways::LEAVES
+    } else if asserts || GOES_ON.contains(&name) {
+        Ways::ANY
+    } else {
+        Ways::ANY.or_those_of(Ways::BREAKS)
     }
 }
 

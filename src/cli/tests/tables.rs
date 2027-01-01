@@ -69,6 +69,31 @@ fn a_table_is_held_against_the_one_that_shares_the_most_rows() {
     assert_eq!(edited(before, "f([1, 7, 8]); f([1, 2, 3]);"), fewer("9->6"));
 }
 
+/// The first table shares a row with both new ones and the second only with one, so no order in which
+/// they stand may take that one away.
+#[test]
+fn a_table_that_could_be_two_others_leaves_each_its_own() {
+    for before in ["f([1, 2]); f([2, 3, 4, 5]);", "f([2, 3, 4, 5]); f([1, 2]);"] {
+        for after in ["f([1, 6]); f([2, 3, 4]);", "f([2, 3, 4]); f([1, 6]);"] {
+            assert_eq!(edited(before, after), fewer("4->3"), "{before} {after}");
+        }
+    }
+    assert_eq!(
+        edited("f([1, 2, 3]); f([1, 4]);", "f([1, 2, 5]); f([1, 2, 3, 4]);"),
+        NONE
+    );
+}
+
+/// Either of the first two can be the first of the others, and the report has to say the same whichever
+/// stands first.
+#[test]
+fn the_order_of_the_tables_decides_nothing() {
+    let found = |before| edited(before, "f([1, 2]); f([1, 7, 8, 9, 0]);");
+    let first = found("f([1, 2, 3]); f([1, 2, 4, 5]);");
+    assert_eq!(first.len(), 1);
+    assert_eq!(found("f([1, 2, 4, 5]); f([1, 2, 3]);"), first);
+}
+
 /// That is another expected value, and the README names it as a limit.
 #[test]
 fn a_shorter_list_within_an_assertion_is_no_shorter_table() {

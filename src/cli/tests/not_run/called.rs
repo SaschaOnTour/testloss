@@ -95,6 +95,10 @@ fn what_only_speaks_of_a_test_does_not_call_it() {
     each(
         &[
             "test_a; echo test_b",
+            "test_a; echo '$(test_b)'",
+            "test_a; echo '`test_b`' '<(test_b)'",
+            "test_a; echo \"\\$(test_b)\"",
+            "test_a; echo '$(x)' test_b \"$(x)\"",
             "test_a; echo \"SKIP test_b: flaky\" >&2",
             "test_a; printf '%s\\n' test_b",
             "test_a; unset -f test_b",
@@ -106,6 +110,8 @@ fn what_only_speaks_of_a_test_does_not_call_it() {
         &[
             "test_a; echo \"$(test_b)\"",
             "test_a; echo `test_b`",
+            "test_a; echo 'x' \"${x:-$(test_b)}\"",
+            "test_a; echo <(test_b)",
             "echo test_a test_b | xargs -n 1 run",
             "{ echo test_a; echo test_b; } | while read -r t; do \"$t\"; done",
             "{ echo test_a; echo test_b; } > list; while read -r t; do \"$t\"; done < list",
@@ -139,6 +145,19 @@ fn a_test_whose_name_stands_in_a_command_that_is_reached_runs() {
         &NONE,
         |new| ending("test_a\ntest_b", new),
     );
+}
+
+/// The parser reads no `x=<(…)` within a `$(…)`, so that is put in other words first.
+#[test]
+fn a_call_beside_a_value_that_is_a_process_is_seen() {
+    for call in [
+        "z=$(test_a y=<(w))",
+        "z=$(y=<(w) test_a)",
+        "z=$(diff <(test_a) y)",
+        "z=$(y=<(w) u=<(v (w)) test_a)",
+    ] {
+        assert_eq!(ending("test_a", call), NONE, "{call}");
+    }
 }
 
 #[test]

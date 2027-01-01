@@ -40,3 +40,8 @@ fn goes_through_cases() {
         assert_eq!(f(n), n);
     }
 }
+#[requires(n > 0)]
+#[ensures(ret > n && ret < 10)]
+fn promises(n: u8) -> u8 {
+    n + 1
+}

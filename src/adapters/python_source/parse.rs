@@ -8,6 +8,7 @@ use ruff_source_file::LineIndex;
 use ruff_text_size::TextSize;
 
 use super::aliases;
+use super::flow::Reached;
 use crate::domain::files::File;
 use crate::ports::source_reader::Unreadable;
 
@@ -19,6 +20,7 @@ const DEEPEST: usize = 1_000;
 pub(super) struct Module<'a> {
     /// The tree, with the known names in the place of those that an import gives them.
     pub(super) syntax: ModModule,
+    pub(super) reached: Reached,
     source: &'a str,
     lines: LineIndex,
 }
@@ -45,6 +47,7 @@ pub(super) fn module(file: &File) -> Result<Module<'_>, Unreadable> {
     let mut syntax = parsed.into_syntax();
     aliases::resolve(&mut syntax);
     Ok(Module {
+        reached: Reached::of(&syntax.body),
         syntax,
         source,
         lines: LineIndex::from_source_text(source),

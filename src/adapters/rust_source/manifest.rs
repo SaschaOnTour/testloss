@@ -4,7 +4,7 @@ use std::iter::once;
 
 use serde::Deserialize;
 
-use super::files::resolved;
+use super::files::joined;
 use super::parse::{behind, text};
 use crate::domain::files::File;
 use crate::domain::function::{Ignored, LeftOut};
@@ -94,13 +94,13 @@ impl Package {
     /// Whether a crate begins at the file, and if so, whether its tests are left out. Any package may
     /// name the file, and otherwise the nearest one owns it. One crate that runs is enough.
     pub(super) fn root(packages: &[Self], path: &str) -> Option<LeftOut> {
-        let around = packages.iter().filter(|p| path.starts_with(&p.folder));
-        let Some(owner) = around.max_by_key(|package| package.folder.len()) else {
-            return Some(LeftOut::default());
-        };
         let named = packages.iter().filter_map(|package| package.named(path));
-        let roots = named.chain(owner.usual(path));
-        roots.min_by_key(|left_out| left_out.ignored)
+        let around = packages.iter().filter(|p| path.starts_with(&p.folder));
+        let owner = around.max_by_key(|package| package.folder.len());
+        let usual = owner.and_then(|owner| owner.usual(path));
+        let best = named.chain(usual).min_by_key(|left_out| left_out.ignored);
+        // Nothing says what becomes of a file outside any package.
+        best.or_else(|| owner.is_none().then(LeftOut::default))
     }
 
     /// The same for a file that the manifest names.
@@ -205,10 +205,10 @@ fn target(kind: Kind, entry: Entry, folder: &str, package: &str) -> Target {
         Some(path) => vec![path.clone()],
         None => usual_places(kind, &name, package),
     };
-    let places = places.iter().map(|place| format!("{folder}{place}"));
+    let places = places.iter().map(|place| joined(folder, place));
     Target {
         kind,
-        places: places.map(|place| resolved(&place)).collect(),
+        places: places.collect(),
         has_path: entry.path.is_some(),
         left_out,
         name,
@@ -229,15 +229,17 @@ fn left_out(entry: &Entry) -> LeftOut {
     }
 }
 
-/// Where the file of a crate stands if the manifest does not say it.
+/// Where the file of a crate can stand if the manifest does not say it. Cargo takes the one that is there.
 fn usual_places(kind: Kind, name: &str, package: &str) -> Vec<String> {
     let folder = FOLDERS.iter().find(|(_, of)| *of == kind);
     match folder {
         None => vec!["src/lib.rs".to_owned()],
-        Some(_) if kind == Kind::Program && name == package => vec!["src/main.rs".to_owned()],
         Some((folder, _)) => {
             let place = |ending: &str| format!("{folder}{name}{ending}");
-            once(place(".rs")).chain(once(place("/main.rs"))).collect()
+            let is_main = kind == Kind::Program && name == package;
+            let main = is_main.then(|| "src/main.rs".to_owned());
+            let places = main.into_iter().chain(once(place(".rs")));
+            places.chain(once(place("/main.rs"))).collect()
         }
     }
 }

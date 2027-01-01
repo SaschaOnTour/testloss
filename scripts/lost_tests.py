@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Asks for a reason for each test and assertion that was lost since a revision: lost_tests.py REV
 
-The reasons stand in docs/lost-tests.md, one line each. Only lines that the revision does not have
-count, so an old reason covers no new loss. Whether a reason is true is for the review to say.
+The reasons stand in docs/lost-tests.md, one line each. A reason names a loss as it was found when it
+was written, and a later change can move the file or go on with the test. So the way from the revision
+to the working tree is judged in stretches, each up to the next commit that added a reason, and in each
+only the reasons count that it added. Whether a reason is true is for the review to say.
 
-Two versions of testloss look: the one at hand, and the one of the revision. A change that breaks
-how losses are found could hide its own from the first, but not from the second."""
+Two versions of testloss look at a stretch: the one at its end, and the one at its beginning. A change
+that breaks how losses are found could hide its own from the first, but not from the second."""
 import io
 import json
 import os
@@ -16,6 +18,7 @@ import tarfile
 import tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 REASONS = "docs/lost-tests.md"
 SETTINGS = "testloss.toml"
@@ -23,6 +26,8 @@ HEADING = "\n## Entries\n"
 BETWEEN = " | "
 OLDER = pathlib.Path("target/older")
 FOUND_OR_NOT = (0, 1)
+# The end of the last stretch, which is no revision yet.
+WORKING_TREE = None
 
 
 def split(entry):
@@ -44,6 +49,9 @@ def described(finding):
     count = finding["count"]
     counted = count and count["unit"] != "tests"
     kind = f"{finding['kind']} {count['before']}->{count['after']}" if counted else finding["kind"]
+    # One reason does not cover another change of the same contract.
+    contract = finding.get("contract") or {"gone": [], "new": []}
+    kind = " ".join([kind, *(f"{change}: {one}" for change in ("gone", "new") for one in contract[change])])
     name = " ".join((finding["name"] or "").split())
     return BETWEEN.join(part for part in (kind, name, finding["file"]) if part)
 
@@ -93,26 +101,35 @@ def output(command):
     return bytes_of(command).decode()
 
 
-def look(program, revision):
-    """Runs a testloss over the working tree: its exit status and its report."""
-    run = subprocess.run([program, "--base", revision, "--format", "json"], stdout=subprocess.PIPE, check=False)
+def look(program, revision, folder):
+    """Runs a testloss over the files in the folder: its exit status and its report."""
+    command = [os.path.abspath(program), "--base", revision, "--format", "json"]
+    run = subprocess.run(command, stdout=subprocess.PIPE, cwd=folder, check=False)
     return run.returncode, run.stdout.decode()
 
 
-def at_hand():
-    bytes_of(["cargo", "build", "--quiet", "--locked"])
-    return "target/debug/testloss"
+@contextmanager
+def files_of(commit):
+    """A folder with the files of the commit, in which git knows all revisions of this repository."""
+    OLDER.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OLDER) as folder:
+        bytes_of(["git", "clone", "--quiet", "--shared", "--no-checkout", ".", folder])
+        # So that it knows a file as its own which its rules would leave out.
+        bytes_of(["git", "-C", folder, "read-tree", commit])
+        with tarfile.open(fileobj=io.BytesIO(bytes_of(["git", "archive", commit]))) as files:
+            files.extractall(folder, filter="data")
+        yield folder
 
 
-def older(revision):
-    """The testloss of the revision, built once for each commit."""
+def program_of(revision):
+    """The testloss of the revision, or the one at hand. The former is built once for each commit."""
+    if revision is WORKING_TREE:
+        bytes_of(["cargo", "build", "--quiet", "--locked"])
+        return "target/debug/testloss"
     commit = output(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"]).strip()
     program = OLDER / commit / "testloss"
     if not program.exists():
-        OLDER.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=OLDER) as folder:
-            with tarfile.open(fileobj=io.BytesIO(bytes_of(["git", "archive", commit]))) as files:
-                files.extractall(folder, filter="data")
+        with files_of(commit) as folder:
             built = (OLDER / "build").absolute()
             # A newer compiler may warn of code that was clean when it was written.
             env = {name: value for name, value in os.environ.items() if name != "RUSTFLAGS"}
@@ -126,30 +143,66 @@ def older(revision):
 
 def text_at(revision, path):
     """The file in the revision, or nothing if it is not there."""
+    if revision is WORKING_TREE:
+        file = pathlib.Path(path)
+        return file.read_text(encoding="utf-8") if file.exists() else ""
     is_there = output(["git", "ls-tree", "--name-only", revision, "--", path])
     return output(["git", "show", f"{revision}:{path}"]) if is_there else ""
 
 
-def text_now(path):
-    file = pathlib.Path(path)
-    return file.read_text(encoding="utf-8") if file.exists() else ""
+def stretches(revision, changed, has_reasons):
+    """The way to the working tree as pairs of its ends. `changed` are the commits on it that changed the
+    file with the reasons, the oldest first. Before there was one nobody was asked for any."""
+    ends = [revision, *changed]
+    while ends and not has_reasons(ends[0]):
+        ends.pop(0)
+    return list(zip(ends, [*ends[1:], WORKING_TREE]))
 
 
-def main(revision):
+def judge(start, end, folder):
+    """The faults and the new entries of a stretch whose files at the end stand in the folder."""
+    programs = [program_of(revision) for revision in (end, start)]
     with ThreadPoolExecutor() as both:
-        new, old = both.map(lambda program: look(program(), revision), (at_hand, lambda: older(revision)))
+        new, old = both.map(lambda program: look(program, start, folder), programs)
     if new[0] not in FOUND_OR_NOT:
         sys.exit(f"testloss ended with {new[0]}")
     findings = either(findings_of(*new, "testloss"), findings_of(*old, "older testloss"))
-    settings_changed = text_at(revision, SETTINGS) != text_now(SETTINGS)
+    settings_changed = text_at(start, SETTINGS) != text_at(end, SETTINGS)
     try:
-        faults, added = judged(findings, text_at(revision, REASONS), text_now(REASONS), settings_changed)
+        return judged(findings, text_at(start, REASONS), text_at(end, REASONS), settings_changed)
     except ValueError as fault:
-        faults, added = [str(fault)], []
-    print("\n".join(faults or added or ["no test and no assertion was lost"]))
-    if faults:
+        return [str(fault)], []
+
+
+def judge_stretch(start, end):
+    if end is WORKING_TREE:
+        return judge(start, end, ".")
+    with files_of(end) as folder:
+        return judge(start, end, folder)
+
+
+def altogether(revision):
+    """What is lost since the revision as it looks now, whatever its reasons are called by now."""
+    status, report = look(program_of(WORKING_TREE), revision, ".")
+    lost = map(described, findings_of(status, report, "testloss"))
+    return [f"  {loss}" for loss in sorted(lost)] or ["  nothing"]
+
+
+def main(revision):
+    changed = output(["git", "log", "--first-parent", "--reverse", "--format=%H", f"{revision}..HEAD", "--", REASONS])
+    way = stretches(revision, changed.split(), lambda commit: text_at(commit, REASONS) != "")
+    is_red = False
+    for start, end in way:
+        faults, added = judge_stretch(start, end)
+        is_red = is_red or bool(faults)
+        name = "the working tree" if end is WORKING_TREE else end[:7]
+        print(f"From {start[:7]} to {name}:")
+        print("\n".join(f"  {line}" for line in faults or added or ["no test and no assertion was lost"]))
+    if len(way) > 1:
+        print(f"Altogether since {revision[:7]}, for the review:", *altogether(revision), sep="\n")
+    if is_red:
         print(f"{REASONS} says how a reason is given. If a loss was not meant, bring the test back.")
-    return 1 if faults else 0
+    return 1 if is_red else 0
 
 
 if __name__ == "__main__":

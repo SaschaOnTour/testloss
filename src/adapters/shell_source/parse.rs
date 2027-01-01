@@ -36,10 +36,8 @@ pub(super) fn program(file: &str, source: &str) -> Result<Program, Unreadable> {
     if let Some(place) = too_deep(&tokens) {
         return Err(at(file, place, TOO_DEEP));
     }
-    let mut parser = Parser::new(Cursor::new(source.as_bytes()), &ParserOptions::default());
-    let program = parser
-        .parse_program()
-        .map_err(|error| at(file, place_of(&error, source), &cause_of(&error)))?;
+    let program =
+        parsed(source).map_err(|error| at(file, place_of(&error, source), &cause_of(&error)))?;
     match wrong_substitution(&tokens, 0) {
         Some((place, cause)) => Err(at(file, place, &cause)),
         None => Ok(program),
@@ -61,25 +59,94 @@ fn wrong_substitution(tokens: &[Token], depth: usize) -> Option<((usize, usize),
         })
 }
 
-/// Why these commands are no shell. Nothing is said where the parser may be the one that is wrong.
+/// Why these commands are no shell. Two forms are right that the parser cannot read, so what it refuses
+/// is given to it once more with these written in another way.
 fn wrong_commands(commands: &str, depth: usize) -> Option<String> {
-    let tokens = tokenize_str(commands).unwrap_or_default();
-    let mut parser = Parser::new(Cursor::new(commands.as_bytes()), &ParserOptions::default());
-    match parser.parse_program() {
-        Err(error) => (!is_beyond_the_parser(&tokens)).then(|| cause_of(&error)),
-        Ok(_) => wrong_substitution(&tokens, depth + 1).map(|(_, cause)| cause),
+    let refused = parsed(commands).err();
+    let readable = refused.map(|_| readable(commands));
+    let commands = readable.as_deref().unwrap_or(commands);
+    match parsed(commands) {
+        // Only what was cut off is missing.
+        Err(ParseError::ParsingAtEndOfInput) if commands.ends_with(CUT_OFF) => None,
+        Err(error) => Some(cause_of(&error)),
+        Ok(_) => {
+            let tokens = tokenize_str(commands).unwrap_or_default();
+            wrong_substitution(&tokens, depth + 1).map(|(_, cause)| cause)
+        }
     }
 }
 
-/// Whether one of two forms stands there that are right and that the parser cannot read: a `case`,
-/// whose `a)` it takes for the end of the `$(…)`, and `x=<(…)`.
-fn is_beyond_the_parser(tokens: &[Token]) -> bool {
-    let is_assigned = |two: &[Token]| match two {
-        [Token::Word(name, _), Token::Operator(sign, _)] => name.ends_with('=') && sign == "<",
-        _ => false,
+fn parsed(source: &str) -> Result<Program, ParseError> {
+    let source = Cursor::new(source.as_bytes());
+    Parser::new(source, &ParserOptions::default()).parse_program()
+}
+
+/// What is missing where the parser took the `)` of a pattern for the end of the `$(…)`.
+const CUT_OFF: &str = ") :;; esac";
+
+/// The commands as the parser can read them: a `case` that ends with its first pattern is completed, and
+/// an `x=<(…)` has no value.
+fn readable(commands: &str) -> String {
+    let plain = without_processes(commands);
+    let completed = format!("{plain}{CUT_OFF}");
+    let is_cut_off = match parsed(&completed) {
+        Ok(_) => true,
+        Err(error) => matches!(error, ParseError::ParsingAtEndOfInput),
     };
-    let has_case = tokens.iter().any(|token| is_word(Some(token), "case"));
-    has_case || tokens.windows(2).any(is_assigned)
+    if is_cut_off { completed } else { plain }
+}
+
+/// The commands without the value of each `x=<(…)`.
+fn without_processes(commands: &str) -> String {
+    let tokens = tokenize_str(commands).unwrap_or_default();
+    let mut plain = String::new();
+    let mut written = 0;
+    let mut rest = &tokens[..];
+    while let [_, others @ ..] = rest {
+        rest = if let Some(process) = Process::assigned_by(rest) {
+            plain.push_str(&commands[written..process.start]);
+            written = process.end;
+            process.behind
+        } else {
+            others
+        };
+    }
+    plain + &commands[written..]
+}
+
+/// A `<(…)`, from where to where it goes, and what follows it.
+struct Process<'t> {
+    start: usize,
+    end: usize,
+    behind: &'t [Token],
+}
+
+impl<'t> Process<'t> {
+    /// That of an `x=<(…)`, if the tokens begin with one.
+    fn assigned_by(tokens: &'t [Token]) -> Option<Self> {
+        let [Token::Word(name, _), less, open, within @ ..] = tokens else {
+            return None;
+        };
+        if !name.ends_with('=') || !is_operator(less, "<") || !is_operator(open, "(") {
+            return None;
+        }
+        let mut within = within.iter();
+        let mut depth = 1_usize;
+        let end = within.find(|token| {
+            depth += usize::from(is_operator(token, "("));
+            depth -= usize::from(is_operator(token, ")"));
+            depth == 0
+        })?;
+        Some(Self {
+            start: less.location().start.byte_offset,
+            end: end.location().end.byte_offset,
+            behind: within.as_slice(),
+        })
+    }
+}
+
+fn is_operator(token: &Token, wanted: &str) -> bool {
+    matches!(token, Token::Operator(operator, _) if operator == wanted)
 }
 
 /// What has to be closed again.
@@ -94,9 +161,9 @@ fn too_deep(tokens: &[Token]) -> Option<(usize, usize)> {
     let mut open = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            Token::Operator(operator, _) if operator == "(" => open.push(Open::Parenthesis),
+            _ if is_operator(token, "(") => open.push(Open::Parenthesis),
             // One behind the pattern of a `case` closes nothing.
-            Token::Operator(operator, _) if operator == ")" => close(&mut open, Open::Parenthesis),
+            _ if is_operator(token, ")") => close(&mut open, Open::Parenthesis),
             Token::Word(word, _) if word == "case" && is_word(tokens.get(index + 2), "in") => {
                 open.push(Open::Case);
             }

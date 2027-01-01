@@ -1,6 +1,6 @@
 //! Which names make a test, which assert, and what an assertion says.
 
-use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall, ExprCompare};
+use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall, ExprCompare, ExprName, Number};
 
 use super::flow::truth;
 use crate::domain::function::Says;
@@ -78,6 +78,23 @@ pub(super) fn last_name(expression: &Expr) -> Option<&str> {
     }
 }
 
+/// The first name of `a.b.c`.
+pub(super) fn root(mut expression: &Expr) -> Option<&ExprName> {
+    while let Expr::Attribute(attribute) = expression {
+        expression = &attribute.value;
+    }
+    expression.as_name_expr()
+}
+
+/// What a list or a tuple holds. Anything else stands for itself alone.
+pub(super) fn listed(value: &Expr) -> &[Expr] {
+    match value {
+        Expr::List(list) => &list.elts,
+        Expr::Tuple(tuple) => &tuple.elts,
+        one => std::slice::from_ref(one),
+    }
+}
+
 /// Whether `function` is `module.name`, and not the method of some object.
 pub(super) fn is_from(function: &Expr, module: &str, name: &str) -> bool {
     let own = function.as_attribute_expr();
@@ -139,6 +156,23 @@ fn compares_constants(compare: &ExprCompare) -> bool {
 
 fn always_holds(condition: &Expr) -> bool {
     truth(condition).unwrap_or(false)
+}
+
+/// Whether the value counts as true, where it is a constant.
+pub(super) fn constant(value: &Expr) -> Option<bool> {
+    match value {
+        Expr::BooleanLiteral(literal) => Some(literal.value),
+        Expr::NoneLiteral(_) => Some(false),
+        Expr::NumberLiteral(literal) => match &literal.value {
+            Number::Int(number) => Some(*number != 0),
+            _ => None,
+        },
+        Expr::StringLiteral(text) => Some(!text.value.is_empty()),
+        Expr::Tuple(list) if !list.elts.iter().any(Expr::is_starred_expr) => {
+            Some(!list.elts.is_empty())
+        }
+        _ => None,
+    }
 }
 
 fn is_constant(expression: &Expr) -> bool {

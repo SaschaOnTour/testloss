@@ -1,6 +1,6 @@
 # 8. The gate asks for contracts, and measures what they notice
 
-Enforced by: `scripts/check_docs.py` (`reason_faults`), `scripts/mutants.py` (`BY_CONTRACTS`), `src/domain/tests/small_inputs.rs` (`every_two_small_trees_keep_the_contracts_of_the_comparison`)
+Enforced by: `scripts/check_docs.py` (`reason_faults`), `scripts/mutants.py` (`BY_CONTRACTS`), `src/domain/tests/small_inputs/mod.rs` (`every_two_small_trees_keep_the_contracts_of_the_comparison`)
 
 ## Context
 
@@ -16,10 +16,11 @@ the worst kind: a loss that is found and not reported.
 
 - Each function of `src/domain` that is seen outside its module has a contract, or a reason why not
   in `docs/invariants.md`.
-- `small_inputs.rs` calls the domain with every input up to a size. It asserts nothing about a
+- `small_inputs` calls the domain with every input up to a size. It asserts nothing about a
   result, so only a contract can end it.
 - The gate builds faults into the domain and counts how many of them this run notices. Fewer than
-  `BY_CONTRACTS` of a hundred is red. A contract that is taken out or made to say less shows there.
+  `BY_CONTRACTS` of a hundred is red. A contract that is taken out or made to say less shows there, and
+  testloss names it (ADR 9).
 - What a contract asks through a function of its own is held against wrong results in `contracts.rs`.
 
 ## Consequences

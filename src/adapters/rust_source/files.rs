@@ -35,25 +35,18 @@ impl Module<'_> {
         [String::new(), below].map(|below| format!("{folder}{below}{inner}"))
     }
 
-    /// The places in these folders.
+    /// The places in these folders. Outside any inline module a path is seen from the file alone.
     fn within(&self, folders: [&str; 2]) -> Vec<String> {
-        let places = match self.path {
-            Some(path) => self.named(path, folders),
+        match self.path {
+            Some(path) if self.folders.is_empty() => vec![beside(self.file, path)],
+            Some(path) => folders.map(|folder| joined(folder, path)).into(),
             None => self.usual(folders),
-        };
-        places.iter().map(|path| resolved(path)).collect()
-    }
-
-    /// Outside any inline module the path is seen from the file.
-    fn named(&self, path: &str, folders: [&str; 2]) -> Vec<String> {
-        let folder = self.folders.is_empty().then_some(split(self.file).0);
-        let folders = folder.into_iter().chain(folders);
-        folders.map(|folder| format!("{folder}{path}")).collect()
+        }
     }
 
     fn usual(&self, folders: [&str; 2]) -> Vec<String> {
         let places = folders.iter().flat_map(|folder| {
-            let place = |ending: &str| format!("{folder}{}{ending}", self.name);
+            let place = |ending: &str| joined(folder, &format!("{}{ending}", self.name));
             once(place(".rs")).chain(once(place("/mod.rs")))
         });
         places.collect()
@@ -62,7 +55,7 @@ impl Module<'_> {
 
 /// The file at `path`, seen from the folder of `file`.
 pub(super) fn beside(file: &str, path: &str) -> String {
-    resolved(&format!("{}{path}", split(file).0))
+    joined(split(file).0, path)
 }
 
 /// The folder with its slash, and the name without its ending.
@@ -71,13 +64,23 @@ fn split(file: &str) -> (&str, &str) {
     (folder, name.strip_suffix(".rs").unwrap_or(name))
 }
 
-/// The path without `.` and `..`.
-pub(super) fn resolved(path: &str) -> String {
+/// What a file in `folder` names as `path`. One from the root of the disk stays as it is, and so does one
+/// that leads out of the repository: neither is a file that is compared.
+pub(super) fn joined(folder: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        resolved(&format!("{folder}{path}"))
+    }
+}
+
+/// The path without `.`, doubled slashes, and each `..` with the folder before it.
+fn resolved(path: &str) -> String {
     let mut folders = Vec::new();
     for part in path.split('/') {
         match part {
-            "." => {}
-            ".." => {
+            "" | "." => {}
+            ".." if folders.last().is_some_and(|last| *last != "..") => {
                 folders.pop();
             }
             part => folders.push(part),

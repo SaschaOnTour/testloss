@@ -4,6 +4,8 @@ use std::collections::BTreeSet;
 
 use contracts::ensures;
 
+use super::contract::Clause;
+
 /// Where a function's name stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Place {
@@ -61,6 +63,8 @@ pub(crate) struct Function {
     pub(crate) called: Called,
     pub(crate) should_panic: bool,
     pub(crate) assertions: Vec<Assertion>,
+    /// What `#[requires]`, `#[ensures]` and `#[invariant]` ask for. These are not among the assertions.
+    pub(crate) contract: Vec<Clause>,
     /// How many assertions stand there that are never reached or compare constants. They check
     /// nothing, and are not among the others.
     pub(crate) idle: usize,
@@ -77,9 +81,9 @@ pub(crate) struct Function {
 }
 
 impl Function {
-    /// Whether it is one of the functions that are compared: a test, or one that asserts.
+    /// Whether it is one of the functions that are compared: a test, or one that asserts or has a contract.
     pub(crate) fn is_check(&self) -> bool {
-        self.is_test || !self.assertions.is_empty()
+        self.is_test || !self.assertions.is_empty() || !self.contract.is_empty()
     }
 
     /// How many of its assertions say `what`.

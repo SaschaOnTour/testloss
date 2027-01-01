@@ -9,7 +9,7 @@ use super::finding::{Finding, Kind, Rename, Role, Sizes};
 use super::function::Function;
 use super::losses;
 use super::multiset::Multiset;
-use super::pairing::{Pair, pair, related};
+use super::pairing::{Pair, pair, related, state};
 use super::renames;
 use super::successors::Successors;
 
@@ -93,7 +93,8 @@ pub(crate) fn compare(before: &[Function], after: &[Function]) -> Comparison {
     }
 }
 
-/// Both trees sorted by place, so the order in which files were read decides nothing (INV-3).
+/// Both trees sorted by what the functions are, so the order in which they were read or stand in their
+/// file decides nothing (INV-3).
 fn by_name<'a>(before: &'a [Function], after: &'a [Function]) -> BTreeMap<&'a str, Namesakes<'a>> {
     let mut names: BTreeMap<&str, Namesakes> = BTreeMap::new();
     for function in in_order(before) {
@@ -113,11 +114,25 @@ fn by_name<'a>(before: &'a [Function], after: &'a [Function]) -> BTreeMap<&'a st
     names
 }
 
-#[ensures(ret.len() == functions.len() && ret.is_sorted_by_key(|function| &function.place))]
+#[ensures(ret.len() == functions.len() && ret.is_sorted_by_key(|function| content(function)))]
 fn in_order(functions: &[Function]) -> Vec<&Function> {
     let mut sorted: Vec<_> = functions.iter().collect();
-    sorted.sort_by_key(|f| &f.place);
+    sorted.sort_by(|one, other| content(one).cmp(&content(other)));
     sorted
+}
+
+/// All that the pairing goes by, and the line only where that is the same.
+fn content(function: &Function) -> impl Ord {
+    (
+        (&function.place.file, &function.modules, &function.body),
+        (
+            state(function),
+            &function.assertions,
+            &function.contract,
+            &function.calls,
+        ),
+        function.place.line,
+    )
 }
 
 /// The fates of the tests and of all other functions. No check of the older tree is dropped on the

@@ -10,4 +10,4 @@ compared, and nothing else (old → new):
   snapshots: 0 → 0
   test data: 0 → 0 files
 
-test vanished: 0, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 0, weaker assertions: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0
+test vanished: 0, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 0, weaker assertions: 0, weaker contract: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0

@@ -2,6 +2,7 @@
 //! functions it calls.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::once;
 
 use super::said::Said;
 use crate::domain::function::{Called, Function};
@@ -45,6 +46,40 @@ pub(super) fn called(sites: &[Site], found: &[Function]) -> Vec<Called> {
         }
     };
     (0..found.len()).map(of_function).collect()
+}
+
+/// A function that the script defines in any case, when it gets there.
+pub(super) struct Definition {
+    /// Its place among the found ones.
+    pub(super) index: usize,
+    /// How many commands stand before it.
+    pub(super) before: usize,
+}
+
+/// The functions whose name a later one takes before anything of the script could have called them.
+pub(super) fn replaced(
+    definitions: &[Definition],
+    sites: &[Site],
+    found: &[Function],
+) -> Vec<usize> {
+    let names: BTreeSet<_> = found.iter().map(|one| one.name.as_str()).collect();
+    let may_call = |site: &Site| {
+        let is_of_script = site.within.is_none() && site.is_reached;
+        is_of_script && (site.said.names().any(|name| names.contains(name)) || site.reads_a_script)
+    };
+    // How many of the commands before each may have called one.
+    let calls: Vec<_> = once(0)
+        .chain(sites.iter().scan(0, |count, site| {
+            *count += usize::from(may_call(site));
+            Some(*count)
+        }))
+        .collect();
+    let mut last: BTreeMap<&str, &Definition> = BTreeMap::new();
+    let replaced = definitions.iter().filter_map(|definition| {
+        let before = last.insert(&found[definition.index].name, definition)?;
+        (calls[before.before] == calls[definition.before]).then_some(before.index)
+    });
+    replaced.collect()
 }
 
 /// The functions of a script and the commands that may call them.

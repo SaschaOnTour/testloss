@@ -33,7 +33,7 @@ type Common<'a> = (Option<bool>, Option<&'a str>, Option<&'a [String]>);
 
 /// How a test is run: how far its marks and other files leave it out, whether nothing calls it, whether
 /// it has to panic, and its cases.
-type State = (Ignored, Ignored, bool, bool, usize);
+pub(super) type State = (Ignored, Ignored, bool, bool, usize);
 
 impl Alike {
     /// Every way of being alike, the best one first.
@@ -66,7 +66,7 @@ impl Alike {
     }
 }
 
-fn state(function: &Function) -> State {
+pub(super) fn state(function: &Function) -> State {
     (
         function.ignored,
         function.left_out.ignored,
@@ -134,9 +134,9 @@ fn bodies<'a>(functions: &[&'a Function]) -> Multiset<&'a str> {
 }
 
 fn all_texts<'a>(functions: &[&'a Function]) -> Multiset<&'a str> {
-    let assertions = functions.iter().flat_map(|function| &function.assertions);
-    assertions
-        .map(|assertion| assertion.text.as_str())
+    functions
+        .iter()
+        .flat_map(|function| said(function))
         .collect()
 }
 
@@ -300,8 +300,14 @@ fn by_text<'a>(
     by_text
 }
 
-/// What the assertions of a function say.
+/// What the assertions of a function say, and the conditions of its contract.
 pub(crate) fn texts(function: &Function) -> Multiset<&str> {
+    said(function).collect()
+}
+
+/// The same one by one.
+pub(super) fn said(function: &Function) -> impl Iterator<Item = &str> {
     let texts = function.assertions.iter().map(|a| a.text.as_str());
-    texts.collect()
+    let conditions = function.contract.iter().map(|one| one.text.as_str());
+    texts.chain(conditions)
 }

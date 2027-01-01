@@ -2,15 +2,21 @@
 
 mod attributes;
 mod branches;
+mod builds;
 mod called;
 mod certain;
+mod classes;
 mod collected;
 mod conftest;
 mod crates;
+mod endings;
 mod manifest;
+mod meanings;
+mod names;
 mod python;
 mod rust;
 mod shell;
+mod taken;
 mod targets;
 
 use super::support::{Files, Repo};

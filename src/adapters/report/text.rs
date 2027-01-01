@@ -1,5 +1,6 @@
 //! The report as text.
 
+use crate::domain::contract::Weakened;
 use crate::domain::finding::{
     Compared, Count, Counts, Finding, Kind, Named, NewHelper, Rename, Report, Revision, Role,
     Sizes, Unit,
@@ -82,10 +83,12 @@ fn finding(finding: &Finding, base: &str) -> String {
     let hints: String = finding.new_helpers.iter().map(hint).collect();
     let successor = finding.perhaps_now.as_ref();
     let successor = successor.map_or(String::new(), perhaps);
+    let contract = finding.contract.as_ref();
+    let contract = contract.map_or(String::new(), weakened);
     let because = finding.because.as_ref();
     let because = because.map_or(String::new(), |because| format!("  because: {because}\n"));
     format!(
-        "\n{}{line}{old}\n  {name}{}{}\n{hints}{successor}{because}",
+        "\n{}{line}{old}\n  {name}{}{}\n{hints}{successor}{contract}{because}",
         finding.file,
         title(finding.kind),
         finding.count.map_or(String::new(), counted),
@@ -110,6 +113,7 @@ fn title(kind: Kind) -> &'static str {
         Kind::ShouldPanicLost => "should_panic lost",
         Kind::FewerAssertions => "fewer assertions",
         Kind::WeakerAssertions => "weaker assertions",
+        Kind::WeakerContract => "weaker contract",
         Kind::FewerCases => "fewer cases",
         Kind::SnapshotDeleted => "snapshot deleted",
         Kind::SnapshotChanged => "snapshot changed",
@@ -139,6 +143,13 @@ fn hint(helper: &NewHelper) -> String {
         assertions,
     } = helper;
     format!("  now calls {name}, which holds {assertions} assertion{ending} ({file}:{line})\n")
+}
+
+/// What the contract asked for and what it asks for now.
+fn weakened(Weakened { gone, new }: &Weakened) -> String {
+    let gone = gone.iter().map(|one| format!("  gone: {one}\n"));
+    let new = new.iter().map(|one| format!("  new: {one}\n"));
+    gone.chain(new).collect()
 }
 
 fn perhaps(Named { file, line, name }: &Named) -> String {

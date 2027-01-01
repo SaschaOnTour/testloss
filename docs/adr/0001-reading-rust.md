@@ -23,6 +23,12 @@ need a second reader beside the tree, with rules of its own.
 same few rules everywhere. Strings are single tokens and comments are none, so neither can be taken
 for code.
 
+Which places are ever reached is read from the tree, since only that knows where an expression ends
+and which part of it runs when. A first version told that from the tokens as well, and each review
+found forms of `if`, `match` and `&&` it did not know. The tree only answers this one question, by
+places in the file. Where a macro holds statements or expressions, they are read in the same way, and
+what it holds otherwise counts as reached.
+
 ## Consequences
 
 A test that a macro puts together from pieces is not seen. Brackets nested deeper than 1,000 are an

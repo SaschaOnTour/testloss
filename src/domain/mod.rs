@@ -2,14 +2,18 @@
 
 pub(crate) mod choice;
 pub(crate) mod compare;
+pub(crate) mod contract;
+pub(crate) mod course;
 pub(crate) mod files;
 pub(crate) mod finding;
 pub(crate) mod function;
+mod joins;
 pub(crate) mod language;
 mod losses;
 mod matching;
 mod multiset;
 mod pairing;
+pub(crate) mod reach;
 mod renames;
 pub(crate) mod source;
 mod successors;

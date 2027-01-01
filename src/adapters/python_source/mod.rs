@@ -2,11 +2,14 @@
 
 mod aliases;
 mod bound;
+mod classes;
 mod conftest;
 mod flow;
 mod marks;
+mod names;
 mod parse;
 mod pattern;
+mod skips;
 mod text;
 mod vocabulary;
 mod walk;

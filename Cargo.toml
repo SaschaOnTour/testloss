@@ -3,11 +3,11 @@ name = "testloss"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Lists the tests and assertions a change has lost, by comparing whole tests by name, for Rust, Python and shell"
+description = "Safeguards the work of AI agents: lists the tests, assertions and contracts a change has lost, for Rust, Python and shell"
 license = "MIT"
 repository = "https://github.com/SaschaOnTour/testloss"
 authors = ["Sascha"]
-keywords = ["testing", "review", "assertions", "regression", "ci"]
+keywords = ["testing", "ai-agents", "review", "assertions", "ci"]
 categories = ["development-tools::testing", "command-line-utilities"]
 readme = "README.md"
 include = ["/src/**", "/tests/**", "/README.md", "/CHANGELOG.md", "/LICENSE"]
@@ -18,6 +18,7 @@ brush-parser = "0.5"
 clap = { version = "4.6", features = ["derive"] }
 globset = "0.4.22"
 proc-macro2 = { version = "1.0.113", features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 rayon = "1.12"
 # What Ruff reads Python with. Each of its releases may change the interface, so the version is fixed.
 ruff_python_ast = "=0.0.25"
@@ -27,8 +28,8 @@ ruff_source_file = "=0.0.25"
 ruff_text_size = "=0.0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Only the check whether a file is Rust; what it holds is read from the tokens.
-syn = { version = "3", default-features = false, features = ["full", "parsing"] }
+# The check whether a file is Rust, and what of it is never reached. The rest is read from the tokens.
+syn = { version = "3", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 thiserror = "2"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 

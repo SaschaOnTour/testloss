@@ -146,7 +146,7 @@ reason = "testloss only reads"
 
 [[architecture.pattern]]
 name = "parser_only_in_its_adapter"
-forbid_path_prefix = ["syn::", "proc_macro2::"]
+forbid_path_prefix = ["syn::", "proc_macro2::", "quote::"]
 forbidden_in = ["src/**"]
 except = ["src/adapters/rust_source/**"]
 reason = "The parser can be exchanged without touching what a loss is"

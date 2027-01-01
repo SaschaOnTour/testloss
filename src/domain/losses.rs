@@ -6,8 +6,8 @@ use contracts::{ensures, requires};
 
 use super::finding::{Count, Finding, Kind, NewHelper, Revision, Role, Unit, all_fell};
 use super::function::{Called, Function, Ignored, Says};
-use super::pairing::Pair;
-use super::tables;
+use super::pairing::{Pair, said};
+use super::{contract, tables};
 
 /// The asserting functions of the working tree by name.
 pub(crate) type Helpers<'a> = BTreeMap<&'a str, Vec<&'a Function>>;
@@ -16,7 +16,9 @@ pub(crate) type Helpers<'a> = BTreeMap<&'a str, Vec<&'a Function>>;
 /// is reported, but for nothing that depends on how the losses are found.
 pub(super) fn names_what_became_weaker(pair: Pair, losses: &[Finding]) -> bool {
     let is_named = |kind| losses.iter().any(|loss| loss.kind == kind);
-    names_what_it_is_no_more(pair, is_named) && names_what_it_asserts_no_more(pair, is_named)
+    names_what_it_is_no_more(pair, is_named)
+        && names_what_it_asserts_no_more(pair, is_named)
+        && (!contract::asks_for_less(pair) || is_named(Kind::WeakerContract))
 }
 
 fn names_what_it_is_no_more(Pair { before, after }: Pair, is_named: impl Fn(Kind) -> bool) -> bool {
@@ -61,6 +63,7 @@ pub(crate) fn of_pair(pair: Pair, helpers: &Helpers) -> Vec<Finding> {
         ignored(pair),
         should_panic_lost(pair),
         assertions(pair, helpers),
+        weaker_contract(pair),
         cases(pair),
     ]
     .into_iter()
@@ -86,6 +89,7 @@ fn on(function: &Function, kind: Kind) -> Finding {
         count: None,
         new_helpers: Vec::new(),
         perhaps_now: None,
+        contract: None,
         because: None,
     }
 }
@@ -135,6 +139,14 @@ fn more_idle(Pair { before, after }: Pair) -> Option<String> {
     let more = after.idle.saturating_sub(before.idle);
     let because = "assertions that are never reached or compare constants are not counted, here";
     (more > 0).then(|| format!("{because} {more}"))
+}
+
+fn weaker_contract(pair: Pair) -> Option<Finding> {
+    let weakened = contract::weakened(pair)?;
+    Some(Finding {
+        contract: Some(weakened),
+        ..on(pair.after, Kind::WeakerContract)
+    })
 }
 
 fn cases(pair: Pair) -> Option<Finding> {
@@ -198,13 +210,13 @@ pub(crate) fn vanished_test(test: &Function, before: usize, after: usize) -> Fin
     }
 }
 
-/// A helper that is gone, and its assertions with it.
+/// A helper that is gone, and its assertions with it, those of its contract among them.
 pub(crate) fn vanished_helper(helper: &Function) -> Finding {
     Finding {
         revision: Revision::Old,
         count: Some(Count {
             unit: Unit::Assertions,
-            before: helper.assertions.len(),
+            before: said(helper).count(),
             after: 0,
         }),
         ..on(helper, Kind::HelperVanished)

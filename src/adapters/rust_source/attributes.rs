@@ -2,59 +2,76 @@
 
 use proc_macro2::{Delimiter, Group, Ident, Literal, TokenTree};
 
-use super::cfg::Holds;
+use super::condition::Condition;
 use super::items::{group, is_punct};
 use super::vocabulary::Vocabulary;
-use crate::domain::function::Ignored;
 
 /// What was read from the attributes above a function.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct Marks {
     pub(super) is_test: bool,
     pub(super) should_panic: bool,
-    pub(super) ignored: Ignored,
+    /// When a test run runs it, as far as its marks say. That it is built is another matter.
+    pub(super) runs: Condition,
     /// How many `#[case]` there are.
     pub(super) cases: usize,
 }
 
 /// One attribute, and when it is there.
-struct Attribute {
-    tokens: Vec<TokenTree>,
-    holds: Holds,
+pub(super) struct Attribute {
+    pub(super) written: Written,
+    there: Condition,
+    /// Whether a `cfg_attr` sets it.
+    pub(super) is_conditional: bool,
 }
+
+/// What stands in the brackets of an attribute.
+pub(super) struct Written(Vec<TokenTree>);
 
 /// Reads the contents of `#[…]` groups.
 pub(super) fn marks(attributes: &[&Group], vocabulary: &Vocabulary) -> Marks {
     let attributes = set(attributes);
-    let ignored = attributes.iter().map(Attribute::ignored).max();
-    let makes_a_test = |a: &&Attribute| vocabulary.is_test_attribute(&a.name());
-    let test: Vec<_> = attributes.iter().filter(makes_a_test).collect();
+    let there = |is_one: &dyn Fn(&Written) -> bool| {
+        let those = attributes.iter().filter(|a| is_one(&a.written));
+        those.map(|a| a.there.clone()).collect::<Vec<_>>()
+    };
+    let as_test = there(&|a| vocabulary.is_test_attribute(&a.name()));
+    let ignored = Condition::Any(there(&Written::is_ignore)).opposite();
     Marks {
-        is_test: !test.is_empty(),
-        should_panic: attributes.iter().any(|a| a.name() == "should_panic"),
-        ignored: ignored.unwrap_or_default().max(not_a_test(&test)),
-        cases: attributes.iter().filter(|a| a.is_case()).count(),
+        is_test: !as_test.is_empty(),
+        should_panic: attributes
+            .iter()
+            .any(|a| a.written.name() == "should_panic"),
+        // Without an attribute it is a test by its name or its place, if at all.
+        runs: if as_test.is_empty() {
+            ignored
+        } else {
+            ignored.and(Condition::Any(as_test))
+        },
+        cases: attributes.iter().filter(|a| a.written.is_case()).count(),
     }
 }
 
-/// How far a test is none for want of its attribute. Of several, each is meant for the builds that
-/// the others leave out.
-fn not_a_test(attributes: &[&Attribute]) -> Ignored {
-    match attributes {
-        [only] => only.holds.leaves_out(),
-        _ => Ignored::Never,
-    }
+/// What has to hold for that to be built what the attributes stand above.
+pub(super) fn built(attributes: &[&Group]) -> Vec<Condition> {
+    let attributes = set(attributes);
+    let conditions = attributes.iter().filter_map(|attribute| {
+        let condition = attribute.written.cfg()?;
+        // It holds nothing back where it is not there.
+        Some(attribute.there.clone().opposite().or(condition))
+    });
+    conditions.collect()
 }
 
 /// The attributes that are there in some build, those that `cfg_attr` sets included.
-fn set(attributes: &[&Group]) -> Vec<Attribute> {
-    let tokens = attributes.iter().map(|a| a.stream().into_iter().collect());
-    let mut open: Vec<_> = tokens
-        .map(|tokens| Attribute {
-            tokens,
-            holds: Holds::Always,
-        })
-        .collect();
+pub(super) fn set(attributes: &[&Group]) -> Vec<Attribute> {
+    let written = attributes.iter().map(|a| a.stream().into_iter().collect());
+    let open = written.map(|written| Attribute {
+        written: Written(written),
+        there: Condition::Is(true),
+        is_conditional: false,
+    });
+    let mut open: Vec<_> = open.collect();
     let mut set = Vec::new();
     while let Some(attribute) = open.pop() {
         match attribute.set_by_cfg_attr() {
@@ -62,16 +79,35 @@ fn set(attributes: &[&Group]) -> Vec<Attribute> {
             None => set.push(attribute),
         }
     }
-    set.retain(|attribute| attribute.holds > Holds::Never);
+    set.retain(|attribute| attribute.there.truth() != Some(false));
     set
 }
 
 impl Attribute {
+    /// The attributes in `cfg_attr(condition, …)`, if it is one.
+    fn set_by_cfg_attr(&self) -> Option<Vec<Self>> {
+        let [TokenTree::Ident(name), rest @ ..] = &self.written.0[..] else {
+            return None;
+        };
+        let list = group(rest.first(), Delimiter::Parenthesis).filter(|_| name == "cfg_attr")?;
+        let list: Vec<_> = list.stream().into_iter().collect();
+        let mut parts = list.split(|token| is_punct(token, ','));
+        let there = self.there.clone().and(Condition::of(parts.next()?));
+        let attribute = |written: &[TokenTree]| Self {
+            written: Written(written.to_vec()),
+            there: there.clone(),
+            is_conditional: true,
+        };
+        Some(parts.map(attribute).collect())
+    }
+}
+
+impl Written {
     /// The names of its path.
-    fn path(&self) -> Vec<&Ident> {
+    pub(super) fn path(&self) -> Vec<&Ident> {
         let in_path =
             |token: &&TokenTree| matches!(token, TokenTree::Ident(_)) || is_punct(token, ':');
-        let path = self.tokens.iter().take_while(in_path);
+        let path = self.0.iter().take_while(in_path);
         let names = path.filter_map(|token| match token {
             TokenTree::Ident(name) => Some(name),
             _ => None,
@@ -80,10 +116,15 @@ impl Attribute {
     }
 
     /// The last name of its path.
-    fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         self.path()
             .last()
             .map_or(String::new(), ToString::to_string)
+    }
+
+    /// What stands in the brackets behind its path.
+    pub(super) fn arguments(&self) -> Option<&Group> {
+        group(self.0.last(), Delimiter::Parenthesis)
     }
 
     /// Whether it is a `#[case]`, which can have a name of its own behind it: `#[case::empty]`.
@@ -91,62 +132,43 @@ impl Attribute {
         self.path().iter().any(|name| *name == "case")
     }
 
-    /// How far it switches a test off.
-    fn ignored(&self) -> Ignored {
-        match &self.tokens[..] {
-            [TokenTree::Ident(name), ..] if name == "ignore" => self.holds.ignores(),
+    fn is_ignore(&self) -> bool {
+        matches!(&self.0[..], [TokenTree::Ident(name), ..] if name == "ignore")
+    }
+
+    /// The condition, if it is a `cfg(…)`.
+    fn cfg(&self) -> Option<Condition> {
+        match &self.0[..] {
             [TokenTree::Ident(name), TokenTree::Group(condition), ..] if name == "cfg" => {
-                let condition: Vec<_> = condition.stream().into_iter().collect();
-                self.holds.ignores().min(Holds::of(&condition).leaves_out())
+                Some(Condition::within(condition))
             }
-            _ => Ignored::Never,
+            _ => None,
         }
     }
 
     /// The file that it names, if it is a `path = "…"`.
     fn path_named(&self) -> Option<String> {
-        match &self.tokens[..] {
+        match &self.0[..] {
             [TokenTree::Ident(name), _, TokenTree::Literal(path)] if name == "path" => string(path),
             _ => None,
         }
     }
-
-    /// The attributes in `cfg_attr(condition, …)`, if it is one.
-    fn set_by_cfg_attr(&self) -> Option<Vec<Self>> {
-        let [TokenTree::Ident(name), rest @ ..] = &self.tokens[..] else {
-            return None;
-        };
-        let list = group(rest.first(), Delimiter::Parenthesis).filter(|_| name == "cfg_attr")?;
-        let list: Vec<_> = list.stream().into_iter().collect();
-        let mut parts = list.split(|token| is_punct(token, ','));
-        let holds = self.holds.min(Holds::of(parts.next()?));
-        let attribute = |tokens: &[TokenTree]| Self {
-            tokens: tokens.to_vec(),
-            holds,
-        };
-        Some(parts.map(attribute).collect())
-    }
 }
 
-/// The files that a `mod name;` can mean, each with how far it is left out: those that a `path = "…"`
-/// names, which `cfg_attr` can set for one platform each, and `None` for the usual one if there may be
-/// no such attribute.
-pub(super) fn files_named(attributes: &[&Group]) -> Vec<(Option<String>, Ignored)> {
+/// The files that a `mod name;` can mean, each with when it is meant: those that a `path = "…"` names,
+/// which `cfg_attr` can set for one platform each, and `None` for the usual one if there may be no such
+/// attribute.
+pub(super) fn files_named(attributes: &[&Group]) -> Vec<(Option<String>, Condition)> {
     let set = set(attributes);
     let named = set.iter().filter_map(|attribute| {
-        let path = attribute.path_named()?;
-        Some((Some(path), attribute.holds.leaves_out()))
+        let path = attribute.written.path_named()?;
+        Some((Some(path), attribute.there.clone()))
     });
-    with_usual(named.collect())
-}
-
-/// The files, and the usual one if none of them is always named.
-fn with_usual(mut files: Vec<(Option<String>, Ignored)>) -> Vec<(Option<String>, Ignored)> {
-    let least = files.iter().map(|(_, ignored)| *ignored).min();
-    match least {
-        Some(Ignored::Never) => {}
-        Some(_) => files.push((None, Ignored::Sometimes)),
-        None => files.push((None, Ignored::Never)),
+    let mut files: Vec<_> = named.collect();
+    let named = files.iter().map(|(_, when)| when.clone()).collect();
+    let usual = Condition::Any(named).opposite();
+    if usual.truth() != Some(false) {
+        files.push((None, usual));
     }
     files
 }

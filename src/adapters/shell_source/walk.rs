@@ -6,9 +6,9 @@ use brush_parser::ast::{
 };
 
 use super::bats::Script;
-use super::calls::{Site, called};
+use super::calls::{Definition, Site, called, replaced};
 use super::commands::{compound_says, reads_a_script, simple_says};
-use super::flow::{Ends, leaves, reached};
+use super::flow::{Ends, of_item, reached};
 use super::own_parts::OwnParts;
 use super::parts::parts;
 use super::words::words;
@@ -18,6 +18,7 @@ const TEST_PREFIX: &str = "test_";
 const ASSERTION_PREFIX: &str = "assert";
 /// The command that ends a bats test without a result.
 const SKIP: &str = "skip";
+const TAKEN: &str = "something else of the same name follows and takes its place";
 const UNREACHED: &str = "it stands behind an `exit`, or in a branch that is never taken";
 
 /// What the commands of a script mean.
@@ -47,6 +48,7 @@ pub(super) fn functions(
         vocabulary,
         found: Vec::new(),
         sites: Vec::new(),
+        definitions: Vec::new(),
         own_parts: OwnParts::default(),
         within: Vec::new(),
     };
@@ -64,6 +66,9 @@ struct Around {
     ignored: Ignored,
     /// Whether something else may read what they write.
     is_read: bool,
+    /// Whether they stand in a compound command, which can be a shell of its own.
+    is_in_another: bool,
+    ends: Ends,
 }
 
 impl Around {
@@ -72,10 +77,6 @@ impl Around {
             ignored: self.ignored.max(ignored),
             ..self
         }
-    }
-
-    fn ends(self) -> Ends {
-        self.function.map_or(Ends::Script, |_| Ends::Function)
     }
 
     fn is_unreached(self) -> bool {
@@ -98,6 +99,8 @@ struct Walk<'a> {
     vocabulary: &'a Vocabulary<'a>,
     found: Vec<Function>,
     sites: Vec<Site>,
+    /// Those of the script itself that stand under no condition.
+    definitions: Vec<Definition>,
     own_parts: OwnParts,
     /// What stands in a function, and that function, as indices into the found ones.
     within: Vec<(usize, usize)>,
@@ -111,6 +114,9 @@ impl Walk<'_> {
             if function.words.is_empty() {
                 function.called = called;
             }
+        }
+        for index in replaced(&self.definitions, &self.sites, &self.found) {
+            self.found[index].left_out = LeftOut::always(TAKEN);
         }
         // The function comes first, so what stands deeper gets what its own one got.
         for (inner, function) in self.within {
@@ -134,13 +140,13 @@ impl Walk<'_> {
 
     /// How far what stands behind the item is left out.
     fn behind(&self, item: &CompoundListItem, around: Around) -> Ignored {
-        let end = Some(item).filter(|item| leaves(item, around.ends()));
+        let end = Some(item).filter(|item| !of_item(item, around.ends).passes());
         let end = end.filter(|_| !self.own_parts.may_run());
         end.map_or(Ignored::Never, |_| Ignored::Always)
     }
 
     fn and_or(&mut self, list: &AndOrList, around: Around) {
-        for (pipeline, ignored) in reached(list, around.ends()) {
+        for (pipeline, ignored) in reached(list, around.ends) {
             self.pipeline(pipeline, around.at_least(ignored));
         }
     }
@@ -176,6 +182,8 @@ impl Walk<'_> {
     ) {
         let around = Around {
             is_read: around.is_read || redirects.is_some(),
+            is_in_another: true,
+            ends: around.ends.within(command),
             ..around
         };
         self.sites.push(Site {
@@ -185,17 +193,30 @@ impl Walk<'_> {
             is_case: false,
             reads_a_script: false,
         });
-        for (list, ignored) in parts(command, around.ends()) {
+        for (list, ignored) in parts(command, around.ends) {
             self.list(&list.0, around.at_least(ignored));
         }
     }
 
     fn function(&mut self, definition: &FunctionDefinition, around: Around) {
         let function = self.described(definition, around.left_out());
+        // `bats` gives each of its tests a name of its own.
+        let is_plain = !function.has_test_attribute && !around.is_in_another;
+        let is_certain = is_plain && around.ignored == Ignored::Never;
+        self.definitions.extend(is_certain.then_some(Definition {
+            index: self.found.len(),
+            before: self.sites.len(),
+        }));
         let inside = Around {
             function: Some(self.found.len()),
             ignored: Ignored::Never,
             is_read: true,
+            ends: Ends {
+                function: true,
+                a_loop: false,
+            },
+            // Its body is a compound command.
+            ..around
         };
         self.note(function, around);
         self.compound(&definition.body.0, definition.body.1.as_ref(), inside);

@@ -26,11 +26,19 @@ because no `Cargo.toml` with a package is above the file, nothing is reported.
 `Cargo.toml` is read with the `toml` crate in `rust_source/manifest.rs`, beside the configuration. It
 says what a Rust file means and has nothing to do with the settings.
 
-Only what holds in every run counts as "never". What a reader has to ask for that is the same in
-every language: whether a condition has one value in every run, how far that leaves the branches of
-an `if` out, and whether such an `if` is always left. `src/domain/choice.rs` answers it once, and its
-tests hold the answers against every run there could be. A reader only says what is a constant, which
-branches there are, and what leaves a function there. Loops, `match` and `try` are not followed.
+Only what holds in every run counts as "never". A piece of code can end in five ways: it holds, it
+does not, it leaves the loop, it leaves more loops than one, or it leaves the function. What is known
+of it is the set of ways in which it can end, and how those of its parts make up those of the whole is
+the same in every language. `src/domain/choice.rs` answers it once, for `&&`, `||`, `if`, loops and one
+piece behind another, and its tests hold each answer against every run there could be. A reader only
+says what is a constant, which parts there are, and what leaves a loop or a function. Programs made at
+random, in `src/cli/tests/property/runs.rs`, hold each reader against the runs they can have. A first
+version asked three separate questions instead, and each form of code that none of them fitted was a
+loss unseen.
+
+Conditions of a build are kept as they are written until all that concern one thing are together,
+since `unix` and `not(unix)` each hold sometimes and never both. A name in Python means what was last
+said of it where it stands, so the names of a file are followed from top to bottom.
 
 Whether a shell function runs cannot be told from one version alone: a harness such as `shunit2` runs
 what no line names. What can be told is that the script called a test and no longer does. So a reader

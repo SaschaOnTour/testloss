@@ -1,11 +1,8 @@
 //! Splits tokens into the few things the walk is interested in.
 
-use std::ptr;
-
 use proc_macro2::{Delimiter, Group, Ident, TokenTree};
 
-use super::branches::{Branch, left_out};
-use super::calls::{Call, call};
+use super::calls::{Call, call, path};
 
 /// What stands at a place in the tokens.
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +11,10 @@ pub(super) enum Item<'t> {
     Function {
         name: &'t Ident,
         body: &'t Group,
+    },
+    /// `fn name …;`
+    Signature {
+        name: &'t Ident,
     },
     /// `mod name { … }`
     Module {
@@ -24,8 +25,9 @@ pub(super) enum Item<'t> {
     File {
         name: &'t Ident,
     },
-    /// `name!(…)`
+    /// `path::name!(…)`
     Macro {
+        path: &'t [TokenTree],
         name: &'t Ident,
         body: &'t Group,
     },
@@ -34,15 +36,17 @@ pub(super) enum Item<'t> {
         name: &'t Ident,
         call: Call<'t>,
     },
-    /// A block of an `if`, with how far it is left out.
-    LeftOut(Branch<'t>),
     Group(&'t Group),
 }
 
-/// An item with the contents of the `#[…]` above it, or above the statement it stands in.
+/// An item with the contents of the `#[…]` that concern it.
 #[derive(Debug)]
 pub(super) struct Attributed<'t> {
-    pub(super) attributes: Vec<&'t Group>,
+    /// Those right above it.
+    pub(super) above: Vec<&'t Group>,
+    /// Those of the statement it stands in, among them the ones above it. A condition there is one for
+    /// all of the statement.
+    pub(super) of_statement: Vec<&'t Group>,
     pub(super) item: Item<'t>,
 }
 
@@ -65,31 +69,35 @@ const THREE: usize = 3;
 /// The items of a token list, in their order.
 pub(super) fn items(tokens: &[TokenTree]) -> Vec<Attributed<'_>> {
     let mut items = Vec::new();
-    let mut attributes = Vec::new();
+    let (mut above, mut of_statement) = (Vec::new(), Vec::new());
     for (step, behind) in steps(tokens) {
-        match step {
-            Step::Attribute(content) => attributes.push(content),
-            Step::Qualifier => {}
-            // Only a condition counts for all of a statement.
-            Step::Other => attributes.retain(|content| is_cfg(content)),
-            Step::End => attributes.clear(),
+        let is_end = match step {
+            Step::Attribute(content) => {
+                above.push(content);
+                of_statement.push(content);
+                false
+            }
+            Step::Qualifier => false,
+            Step::Other => {
+                above.clear();
+                false
+            }
+            Step::End => true,
             Step::Item(item) => {
                 items.push(Attributed {
-                    attributes: attributes.clone(),
+                    above: above.clone(),
+                    of_statement: of_statement.clone(),
                     item,
                 });
-                if item.is_last_of_statement(behind.first()) {
-                    attributes.clear();
-                }
+                item.is_last_of_statement(behind.first())
             }
+        };
+        if is_end {
+            above.clear();
+            of_statement.clear();
         }
     }
     items
-}
-
-fn is_cfg(attribute: &Group) -> bool {
-    let first = attribute.stream().into_iter().next();
-    ident(first.as_ref()).is_some_and(|word| word == "cfg")
 }
 
 impl Item<'_> {
@@ -97,10 +105,11 @@ impl Item<'_> {
     fn is_last_of_statement(self, next: Option<&TokenTree>) -> bool {
         let has_braces = |group: &Group| group.delimiter() == Delimiter::Brace;
         let is_whole = match self {
-            Self::Function { .. } | Self::Module { .. } | Self::File { .. } => true,
-            Self::LeftOut((group, _)) | Self::Group(group) | Self::Macro { body: group, .. } => {
-                has_braces(group)
-            }
+            Self::Function { .. }
+            | Self::Signature { .. }
+            | Self::Module { .. }
+            | Self::File { .. } => true,
+            Self::Group(group) | Self::Macro { body: group, .. } => has_braces(group),
             Self::Call { .. } => false,
         };
         is_whole && ident(next).is_none_or(|word| word != "else")
@@ -110,30 +119,25 @@ impl Item<'_> {
 /// The steps, each with what follows it.
 fn steps(tokens: &[TokenTree]) -> impl Iterator<Item = (Step<'_>, &[TokenTree])> {
     let mut at = 0;
-    let left_out = left_out(tokens);
     std::iter::from_fn(move || {
-        let (step, length) = step(tokens.split_at(at), &left_out)?;
+        let (step, length) = step(tokens.split_at(at))?;
         at += length;
         Some((step, tokens.get(at..).unwrap_or_default()))
     })
 }
 
-/// The step at a place of the tokens, and how many of them it takes up. `left_out` are the blocks that
-/// are left out.
-fn step<'t>(
-    (before, tokens): (&'t [TokenTree], &'t [TokenTree]),
-    left_out: &[Branch<'t>],
-) -> Option<(Step<'t>, usize)> {
+/// The step at a place of the tokens, and how many of them it takes up.
+fn step<'t>((before, tokens): (&'t [TokenTree], &'t [TokenTree])) -> Option<(Step<'t>, usize)> {
     let first = tokens.first()?;
     let step = match first {
-        TokenTree::Punct(p) if p.as_char() == '#' => attribute(before, tokens),
+        TokenTree::Punct(p) if p.as_char() == '#' => attribute(tokens),
         TokenTree::Ident(word) if word == "fn" => function(tokens),
         TokenTree::Ident(word) if word == "mod" => module(tokens),
-        TokenTree::Ident(word) => macro_call(word, tokens).or_else(|| {
+        TokenTree::Ident(word) => macro_call(before, word, tokens).or_else(|| {
             let call = call(before, tokens)?;
             Some((Step::Item(Item::Call { name: word, call }), ONE))
         }),
-        TokenTree::Group(block) => Some((Step::Item(group_item(block, left_out)), ONE)),
+        TokenTree::Group(block) => Some((Step::Item(Item::Group(block)), ONE)),
         TokenTree::Punct(p) if ";,".contains(p.as_char()) => Some((Step::End, ONE)),
         // The `"C"` of `extern "C" fn`.
         TokenTree::Literal(_) => Some((Step::Qualifier, ONE)),
@@ -152,21 +156,9 @@ fn alone(token: &TokenTree) -> Step<'_> {
     }
 }
 
-fn group_item<'t>(block: &'t Group, left_out: &[Branch<'t>]) -> Item<'t> {
-    let known = left_out.iter().find(|(known, _)| ptr::eq(*known, block));
-    known.map_or(Item::Group(block), |known| Item::LeftOut(*known))
-}
-
-fn attribute<'t>(before: &[TokenTree], tokens: &'t [TokenTree]) -> Option<(Step<'t>, usize)> {
+fn attribute(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
     let content = group(tokens.get(1), Delimiter::Bracket)?;
-    // The condition of a branch within `cfg_if!`
-    let is_condition = ident(before.last()).is_some_and(|word| word == "if");
-    let step = if is_condition {
-        Step::Other
-    } else {
-        Step::Attribute(content)
-    };
-    Some((step, TWO))
+    Some((Step::Attribute(content), TWO))
 }
 
 fn module(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
@@ -189,16 +181,30 @@ pub(super) fn inner_attributes(tokens: &[TokenTree]) -> Vec<&Group> {
     attributes.collect()
 }
 
-fn macro_call<'t>(name: &'t Ident, tokens: &'t [TokenTree]) -> Option<(Step<'t>, usize)> {
+/// The contents of the `#[…]` that a statement begins with.
+pub(super) fn outer_attributes(tokens: &[TokenTree]) -> Vec<&Group> {
+    let attributes = tokens.chunks(TWO).map_while(|chunk| match chunk {
+        [hash, content] if is_punct(hash, '#') => group(Some(content), Delimiter::Bracket),
+        _ => None,
+    });
+    attributes.collect()
+}
+
+fn macro_call<'t>(
+    before: &'t [TokenTree],
+    name: &'t Ident,
+    tokens: &'t [TokenTree],
+) -> Option<(Step<'t>, usize)> {
     match tokens {
         [_, bang, TokenTree::Group(body), ..] if is_punct(bang, '!') => {
-            Some((Step::Item(Item::Macro { name, body }), THREE))
+            let path = path(before);
+            Some((Step::Item(Item::Macro { path, name, body }), THREE))
         }
         _ => None,
     }
 }
 
-/// A function with a body. Of one without, the name is stepped over, or it would read as a call.
+/// A function. Of one without a body only the name is stepped over, or it would read as a call.
 fn function(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
     let name = ident(tokens.get(1))?;
     let rest = tokens.get(TWO..)?;
@@ -206,7 +212,7 @@ fn function(tokens: &[TokenTree]) -> Option<(Step<'_>, usize)> {
     let body = end.and_then(|end| group(rest.get(end), Delimiter::Brace));
     Some(match (body, end) {
         (Some(body), Some(end)) => (Step::Item(Item::Function { name, body }), end + THREE),
-        _ => (Step::Other, TWO),
+        _ => (Step::Item(Item::Signature { name }), TWO),
     })
 }
 

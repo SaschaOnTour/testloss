@@ -1,30 +1,39 @@
-//! Which commands of a list the script gets to, as far as `true`, `false` and `exit` say it.
+//! Which commands of a list the script gets to, and how they end, as far as `true`, `false` and `exit`
+//! say it.
 
 use brush_parser::ast::{
-    AndOr, AndOrList, Command, CompoundCommand, CompoundList, CompoundListItem, Pipeline,
-    SeparatorOperator, SimpleCommand,
+    AndOr, AndOrList, CaseClauseCommand, Command, CompoundCommand, CompoundList, CompoundListItem,
+    Pipeline, SeparatorOperator, SimpleCommand,
 };
 
-use super::parts::{branches, parts, truths};
+use super::parts::{Loop, branches, repeated};
 use super::words::words;
-use crate::domain::choice::always_leaves;
+use crate::domain::choice::{Ways, of_branches};
 use crate::domain::function::Ignored;
 
 /// What the commands at hand can end.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ends {
-    /// Where `return` is a mistake that `bash` passes over, unless another script reads this one.
-    Script,
-    Function,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Ends {
+    /// Outside one `return` is a mistake that `bash` passes over, unless another script reads this one.
+    pub(super) function: bool,
+    /// Outside one `bash` passes over `break` and `continue`.
+    pub(super) a_loop: bool,
 }
 
-/// What is known behind the commands so far.
-#[derive(Clone, Copy, Default)]
-struct Behind {
-    /// Whether they succeeded, where that is certain.
-    status: Option<bool>,
-    /// Whether they ended the script or the function.
-    has_left: bool,
+impl Ends {
+    /// What the commands in a compound one can end.
+    pub(super) fn within(self, command: &CompoundCommand) -> Self {
+        let a_loop = match command {
+            CompoundCommand::WhileClause(_)
+            | CompoundCommand::UntilClause(_)
+            | CompoundCommand::ForClause(_)
+            | CompoundCommand::ArithmeticForClause(_) => true,
+            // It is a shell of its own.
+            CompoundCommand::Subshell(_) => false,
+            _ => self.a_loop,
+        };
+        Self { a_loop, ..self }
+    }
 }
 
 /// The pipelines between `&&` and `||`, each with how far it is left out.
@@ -32,100 +41,142 @@ pub(super) fn reached(list: &AndOrList, ends: Ends) -> Vec<(&Pipeline, Ignored)>
     steps(list, ends).0
 }
 
-/// Whether the script or the function ends with this item, whatever happens.
-pub(super) fn leaves(item: &CompoundListItem, ends: Ends) -> bool {
-    waited_for(item).is_some_and(|list| steps(list, ends).1.has_left)
+/// How the commands end, one after the other.
+pub(super) fn of_list(commands: &CompoundList, ends: Ends) -> Ways {
+    let items = commands.0.iter().map(|item| of_item(item, ends));
+    items.fold(Ways::HOLDS, Ways::then)
 }
 
-/// Whether the commands succeed, where that is certain.
-pub(super) fn status(commands: &CompoundList, ends: Ends) -> Option<bool> {
-    let last = commands.0.last().and_then(waited_for);
-    last.and_then(|list| steps(list, ends).1.status)
+/// How the commands of the item end. In the background they end only themselves, and the script goes on
+/// at once.
+pub(super) fn of_item(CompoundListItem(list, end): &CompoundListItem, ends: Ends) -> Ways {
+    match end {
+        SeparatorOperator::Async => Ways::HOLDS,
+        SeparatorOperator::Sequence => steps(list, ends).1,
+    }
 }
 
-/// The commands of the item, unless they run in the background, where they end only themselves.
-fn waited_for(CompoundListItem(list, end): &CompoundListItem) -> Option<&AndOrList> {
-    matches!(end, SeparatorOperator::Sequence).then_some(list)
-}
-
-fn steps(list: &AndOrList, ends: Ends) -> (Vec<(&Pipeline, Ignored)>, Behind) {
+fn steps(list: &AndOrList, ends: Ends) -> (Vec<(&Pipeline, Ignored)>, Ways) {
     let mut steps = vec![(&list.first, Ignored::Never)];
-    let mut behind = Behind::of(&list.first, ends);
-    for (wanted, pipeline) in list.additional.iter().map(needed) {
-        steps.push((pipeline, behind.leaves_out(wanted)));
-        behind = behind.and(wanted, Behind::of(pipeline, ends));
+    let mut behind = of_pipeline(&list.first, ends);
+    for next in &list.additional {
+        let (pipeline, left_out) = match next {
+            AndOr::And(pipeline) => (pipeline, behind.leaves_out(true)),
+            AndOr::Or(pipeline) => (pipeline, behind.leaves_out(false)),
+        };
+        let own = of_pipeline(pipeline, ends);
+        behind = match next {
+            AndOr::And(_) => behind.and(own),
+            AndOr::Or(_) => behind.or(own),
+        };
+        steps.push((pipeline, left_out));
     }
     (steps, behind)
 }
 
-/// The pipeline, and the status before it that it needs.
-fn needed(next: &AndOr) -> (bool, &Pipeline) {
-    match next {
-        AndOr::And(pipeline) => (true, pipeline),
-        AndOr::Or(pipeline) => (false, pipeline),
+fn of_pipeline(pipeline: &Pipeline, ends: Ends) -> Ways {
+    let ways = match &pipeline.seq[..] {
+        [command] => of_command(command, ends),
+        // Each part of a longer one runs in a shell of its own.
+        _ => Ways::ANY,
+    };
+    if pipeline.bang { ways.opposite() } else { ways }
+}
+
+fn of_command(command: &Command, ends: Ends) -> Ways {
+    match command {
+        Command::Simple(command) => of_simple(command, ends),
+        Command::Compound(command, _) => of_compound(command, ends),
+        Command::Function(_) => Ways::HOLDS,
     }
 }
 
-impl Behind {
-    fn of(pipeline: &Pipeline, ends: Ends) -> Self {
-        // Each part of a longer one runs in a shell of its own.
-        let only = pipeline.seq.first().filter(|_| pipeline.seq.len() == 1);
-        let behind = only.map_or(Self::default(), |command| Self::of_command(command, ends));
-        Self {
-            status: behind.status.map(|status| status != pipeline.bang),
-            ..behind
+fn of_compound(command: &CompoundCommand, around: Ends) -> Ways {
+    let ends = around.within(command);
+    match command {
+        CompoundCommand::BraceGroup(group) => of_list(&group.list, ends),
+        CompoundCommand::Subshell(group) => within_itself(of_list(&group.list, ends)),
+        CompoundCommand::IfClause(choice) => {
+            let (conditions, bodies) = branches(choice);
+            let bodies: Vec<_> = bodies.iter().map(|body| of_list(body, ends)).collect();
+            // One that takes no branch has succeeded.
+            of_branches(&of_conditions(&conditions, ends), &bodies, Ways::HOLDS)
         }
+        CompoundCommand::CaseClause(choice) => of_case(choice, ends),
+        other => of_loop(other, around),
     }
+}
 
-    fn of_command(command: &Command, ends: Ends) -> Self {
-        match command {
-            Command::Simple(command) => Self::of_simple(command, ends),
-            Command::Compound(command, _) => Self::of_compound(command, ends),
-            Command::Function(_) => Self::default(),
-        }
+/// One of the cases is taken, or none of them.
+fn of_case(choice: &CaseClauseCommand, ends: Ends) -> Ways {
+    let mut patterns = choice.cases.iter().flat_map(|case| &case.patterns);
+    let none = if patterns.any(|pattern| pattern.value == "*") {
+        Ways::NONE
+    } else {
+        Ways::HOLDS
+    };
+    let bodies = choice.cases.iter().map(|case| case.cmd.as_ref());
+    let bodies = bodies.map(|body| body.map_or(Ways::HOLDS, |body| of_list(body, ends)));
+    bodies.fold(none, Ways::or_those_of)
+}
+
+fn of_loop(command: &CompoundCommand, around: Ends) -> Ways {
+    let Some(Loop { condition, body }) = repeated(command) else {
+        return Ways::ANY;
+    };
+    let ends = around.within(command);
+    let condition = condition.map_or(Ways::ANY, |condition| condition.ways(ends));
+    let body = of_list(body, ends);
+    // A `break` in the condition ends the loop as well.
+    let asked = Ways::HOLDS.repeats(condition.ends_elsewhere(), Ways::NONE);
+    let condition = condition.without(condition.ends_elsewhere());
+    let ways = condition.repeats(body, Ways::ANY).or_those_of(asked);
+    if ways.breaks() && !around.a_loop {
+        // There is no loop further out to leave.
+        let out = Ways::BREAKS.or_those_of(Ways::BREAKS_OUT);
+        ways.without(out).or_those_of(Ways::ANY)
+    } else {
+        ways
     }
+}
 
-    fn of_simple(command: &SimpleCommand, within: Ends) -> Self {
-        let name = command.word_or_name.as_ref();
-        let words = name.map_or(Vec::new(), |name| words(name, command));
-        Self {
-            status: words.first().and_then(|name| constant(name)),
-            has_left: leaves_by(&words, within),
-        }
+/// How the conditions of an `if` end. An `else` has none.
+pub(super) fn of_conditions(conditions: &[Option<&CompoundList>], ends: Ends) -> Vec<Ways> {
+    let conditions = conditions.iter().copied();
+    let ways = conditions.map(|one| one.map_or(Ways::HOLDS, |one| of_list(one, ends)));
+    ways.collect()
+}
+
+/// A subshell ends only itself, and with any status.
+fn within_itself(ways: Ways) -> Ways {
+    if ways.leaves() {
+        ways.without(Ways::LEAVES).or_those_of(Ways::ANY)
+    } else {
+        ways
     }
+}
 
-    fn of_compound(command: &CompoundCommand, ends: Ends) -> Self {
-        // A subshell ends only itself.
-        let is_here = |command: &&CompoundCommand| !matches!(command, CompoundCommand::Subshell(_));
-        let here = Some(command).filter(is_here);
-        Self {
-            status: None,
-            has_left: here
-                .is_some_and(|command| one_leaves(command, ends) || all_leave(command, ends)),
-        }
+fn of_simple(command: &SimpleCommand, ends: Ends) -> Ways {
+    let name = command.word_or_name.as_ref();
+    let words = name.map_or(Vec::new(), |name| words(name, command));
+    match words.first().map(String::as_str) {
+        _ if leaves_by(&words, ends) => Ways::LEAVES,
+        Some("true" | ":") => Ways::HOLDS,
+        Some("false") => Ways::FAILS,
+        Some("break") if ends.a_loop => break_of(words.get(1).map(String::as_str)),
+        // With a number it only goes on in a loop further out.
+        Some("continue") if ends.a_loop => Ways::NONE,
+        _ => Ways::ANY,
     }
+}
 
-    /// How far a pipeline is left out that needs this status before it.
-    fn leaves_out(self, wanted: bool) -> Ignored {
-        match self.status {
-            _ if self.has_left => Ignored::Always,
-            Some(status) if status == wanted => Ignored::Never,
-            Some(_) => Ignored::Always,
-            None => Ignored::Sometimes,
-        }
-    }
-
-    /// What is known behind a further pipeline that runs if the status so far is the wanted one.
-    fn and(self, wanted: bool, next: Self) -> Self {
-        match self.leaves_out(wanted) {
-            Ignored::Always => self,
-            Ignored::Never => next,
-            // Whether it runs or not, a failure stays one behind `&&`, and a success one behind `||`.
-            Ignored::Sometimes => Self {
-                status: next.status.filter(|status| *status != wanted),
-                has_left: false,
-            },
-        }
+/// How a `break` ends that leaves this many loops.
+fn break_of(count: Option<&str>) -> Ways {
+    match count {
+        None | Some("1") => Ways::BREAKS,
+        Some(count) if count.bytes().all(|digit| digit.is_ascii_digit()) => Ways::BREAKS_OUT,
+        // What a variable holds is not known.
+        Some(_) => Ways::BREAKS.or_those_of(Ways::BREAKS_OUT),
     }
 }
 
@@ -134,40 +185,9 @@ impl Behind {
 fn leaves_by(words: &[String], ends: Ends) -> bool {
     match words {
         [name, ..] if name == "exit" => true,
-        [name, ..] if name == "return" => ends == Ends::Function,
+        [name, ..] if name == "return" => ends.function,
         // `exec {log}>file` keeps the number of the open file.
         [name, first, ..] => name == "exec" && !first.starts_with('{'),
         _ => false,
     }
-}
-
-fn constant(name: &str) -> Option<bool> {
-    match name {
-        "true" | ":" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-/// Whether a part that always runs ends the script.
-fn one_leaves(command: &CompoundCommand, ends: Ends) -> bool {
-    let parts = parts(command, ends).into_iter();
-    let mut always = parts.filter(|(_, ignored)| *ignored == Ignored::Never);
-    always.any(|(list, _)| ends_within(list, ends))
-}
-
-/// Whether this is an `if` of which every branch that can be taken ends the script.
-fn all_leave(command: &CompoundCommand, ends: Ends) -> bool {
-    let choice = branches(command);
-    choice.is_some_and(|(conditions, bodies)| {
-        let leaving: Vec<_> = bodies
-            .into_iter()
-            .map(|body| ends_within(body, ends))
-            .collect();
-        always_leaves(&truths(&conditions, ends), &leaving)
-    })
-}
-
-fn ends_within(list: &CompoundList, ends: Ends) -> bool {
-    list.0.iter().any(|item| leaves(item, ends))
 }

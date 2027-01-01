@@ -1,8 +1,11 @@
 //! Which files a `conftest.py` keeps `pytest` from collecting.
 
+use std::iter::once;
+use std::mem::discriminant;
+
 use ruff_python_ast::{Expr, Stmt};
 
-use super::marks::nested;
+use super::flow::blocks;
 use super::parse::Module;
 use super::pattern;
 use super::vocabulary::last_name;
@@ -71,24 +74,63 @@ fn is_within(place: &str, path: &str) -> bool {
     place.split('/').all(|part| folders.next() == Some(part))
 }
 
-/// The entries that these statements add. Those in an `if` count under a condition.
+/// The entries that these statements leave.
 fn entries(body: &[Stmt], ignored: Ignored) -> Vec<Entry> {
-    let of_statement = |statement| {
-        let inner = nested(statement).into_iter();
-        let inner = inner.flat_map(|body| entries(body, Ignored::Sometimes));
-        let own = own(statement).into_iter();
-        inner
-            .chain(own.map(|what| Entry { what, ignored }))
-            .collect::<Vec<_>>()
-    };
-    body.iter().flat_map(of_statement).collect()
+    let mut entries = Vec::new();
+    let statements = in_order(body, ignored).into_iter();
+    statements.for_each(|(statement, ignored)| add(&mut entries, statement, ignored));
+    entries
 }
 
-fn own(statement: &Stmt) -> Vec<What> {
-    match added(statement) {
-        Some((FILES, value)) => strings(value).into_iter().map(What::Path).collect(),
-        Some((PATTERNS, value)) => strings(value).into_iter().map(What::Pattern).collect(),
-        _ => Vec::new(),
+/// All statements outside functions. What stands in an `if` counts under a condition.
+fn in_order(body: &[Stmt], ignored: Ignored) -> Vec<(&Stmt, Ignored)> {
+    let with_blocks = body.iter().flat_map(|statement| {
+        let blocks = blocks(statement).into_iter();
+        let within = blocks.flat_map(move |(block, left_out)| match left_out {
+            Ignored::Never => in_order(block, ignored),
+            Ignored::Sometimes => in_order(block, left_out),
+            Ignored::Always => Vec::new(),
+        });
+        once((statement, ignored)).chain(within)
+    });
+    with_blocks.collect()
+}
+
+fn add(entries: &mut Vec<Entry>, statement: &Stmt, ignored: Ignored) {
+    let said = added(statement).and_then(|(name, value)| Some((reader_of(name)?, value)));
+    let Some((read, value)) = said else {
+        return;
+    };
+    let before = is_new_list(statement).then(|| read(String::new()));
+    let before = before.iter();
+    before.for_each(|one| replace(entries, one, ignored));
+    let own = strings(value).into_iter().map(read);
+    entries.extend(own.map(|what| Entry { what, ignored }));
+}
+
+/// What the strings of a variable of this name are.
+fn reader_of(name: &str) -> Option<fn(String) -> What> {
+    match name {
+        FILES => Some(What::Path),
+        PATTERNS => Some(What::Pattern),
+        _ => None,
+    }
+}
+
+/// Whether the statement drops what the variable held, instead of adding to it.
+fn is_new_list(statement: &Stmt) -> bool {
+    matches!(statement, Stmt::Assign(_) | Stmt::AnnAssign(_))
+}
+
+/// Takes out the entries of the same variable as `one`, or leaves them for the runs in which the new
+/// ones are not set.
+fn replace(entries: &mut Vec<Entry>, one: &What, ignored: Ignored) {
+    let is_same = |entry: &Entry| discriminant(&entry.what) == discriminant(one);
+    if ignored == Ignored::Always {
+        entries.retain(|entry| !is_same(entry));
+    }
+    for entry in entries.iter_mut().filter(|entry| is_same(entry)) {
+        entry.ignored = Ignored::Sometimes;
     }
 }
 

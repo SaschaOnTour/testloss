@@ -13,6 +13,17 @@ fn a_script_with_wrong_commands_in_a_substitution_is_an_error() {
         "echo $(if)",
         "echo $(x |)",
         "x=$(echo 'case '; if)",
+        "echo $(echo case; if)",
+        "echo \"$(echo case; if)\"",
+        "echo \"$(if; case x in a) echo b ;; esac)\"",
+        "echo \"$(case x in (a) if ;; b) c ;; esac)\"",
+        "echo \"$(case; x)\"",
+        "x=$(A=<(y); if)",
+        "x=$(A=<(y) z; echo $(if))",
+        "x=$(if; A=<(y) z)",
+        "x=$(A=<(y) z; cat <(if))",
+        "x=$(A=<(y) z; B=; (if))",
+        "x=$(A=<(y) z; (B=<w; if))",
         "x=$(echo '=<('; if)",
         "x=$(cat <)",
         "x=$(y= |)",
@@ -50,6 +61,10 @@ fn what_bash_reads_only_when_it_runs_is_no_error() {
         // What the parser alone would take for an error.
         "x=$(A=<(printf y) z \"$b/c\") || y \"${x:0:200}\"",
         "echo \"next: $(case $x in a) echo b ;; *) echo c ;; esac).\"",
+        "echo \"$(if y; then case $x in a | b) echo b ;; esac; fi)\"",
+        "echo \"$(case $x in (a) case y in b) z ;; esac ;; esac)\"",
+        "x=$(A=<(y $(z) (w)) B=<(y) z)",
+        "x=$(echo ä; A=<(ö) B=<(ü) z) || y \"${x:0:200}\"",
     ] {
         assert_eq!(code(script), 0, "{script}");
     }

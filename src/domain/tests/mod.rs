@@ -1,13 +1,17 @@
 //! The comparison without any language, and the contracts themselves.
 
 mod choice;
+mod contract;
 mod contracts;
+mod joins;
 mod matching;
 mod pairing;
+mod reach;
 mod renames;
 mod small_inputs;
 
 use super::compare::compare;
+use super::contract::{Checked, Clause, Duty};
 use super::finding::{Count, Finding, Kind, Revision, Unit, all_fell};
 use super::function::{Assertion, Function, Ignored, Place, Says};
 use super::losses::{Helpers, of_pair, vanished_test};
@@ -19,6 +23,17 @@ fn assertion(text: &str) -> Assertion {
     Assertion {
         text: text.to_owned(),
         says: Says::WhatAValueIs,
+    }
+}
+
+fn clause(duty: Duty, condition: &str, checked: Checked) -> Clause {
+    let text = format!("{duty:?} {checked:?} {condition}");
+    Clause {
+        duty,
+        condition: condition.to_owned(),
+        checked,
+        shown: text.clone(),
+        text,
     }
 }
 
@@ -156,6 +171,7 @@ fn the_contracts_can_tell_right_from_wrong() {
         }),
         new_helpers: Vec::new(),
         perhaps_now: None,
+        contract: None,
         because: None,
     };
     assert!(all_fell(&[count(2, 1), count(1, 0)]));

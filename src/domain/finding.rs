@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use contracts::ensures;
 use serde::Serialize;
 
+use super::contract::Weakened;
 use super::function::Function;
 use super::language::Language;
 
@@ -20,6 +21,7 @@ pub(crate) enum Kind {
     ShouldPanicLost,
     FewerAssertions,
     WeakerAssertions,
+    WeakerContract,
     /// Fewer rows in a table, or fewer `#[case]`.
     FewerCases,
     SnapshotDeleted,
@@ -30,7 +32,7 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// Every kind, so that a report can say of each how often it was found.
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::TestVanished,
         Self::HelperVanished,
         Self::TestAttributeLost,
@@ -38,6 +40,7 @@ impl Kind {
         Self::ShouldPanicLost,
         Self::FewerAssertions,
         Self::WeakerAssertions,
+        Self::WeakerContract,
         Self::FewerCases,
         Self::SnapshotDeleted,
         Self::SnapshotChanged,
@@ -151,6 +154,9 @@ pub(crate) struct Finding {
     /// A new call of a helper that this one may have become. That is a guess, so the finding stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) perhaps_now: Option<Named>,
+    /// What of its contract is gone and what is new in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) contract: Option<Weakened>,
     /// What a reader does not see at the test.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) because: Option<String>,

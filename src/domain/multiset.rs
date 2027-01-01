@@ -29,6 +29,14 @@ impl<T: Ord + Copy> Multiset<T> {
         }
     }
 
+    /// Puts all of `others` in.
+    #[ensures(self.len() == old(self.len()) + others.len() && self.contain(others))]
+    pub(crate) fn add(&mut self, others: &Self) {
+        for (item, count) in &others.0 {
+            *self.0.entry(*item).or_default() += count;
+        }
+    }
+
     /// How many there are.
     pub(crate) fn len(&self) -> usize {
         self.0.values().sum()
@@ -43,7 +51,8 @@ impl<T: Ord + Copy> Multiset<T> {
             .sum()
     }
 
-    fn count(&self, item: T) -> usize {
+    /// How often it is there.
+    pub(crate) fn count(&self, item: T) -> usize {
         self.0.get(&item).copied().unwrap_or(0)
     }
 
@@ -56,6 +65,13 @@ impl<T: Ord + Copy> Multiset<T> {
     pub(crate) fn contain(&self, others: &Self) -> bool {
         let mut others = others.counts();
         others.all(|(item, count)| self.count(item) >= count)
+    }
+
+    /// Whether they have an item in common.
+    #[ensures(ret == (self.shared(other) > 0))]
+    pub(crate) fn meets(&self, other: &Self) -> bool {
+        self.counts()
+            .any(|(item, _)| self.holds(item) && other.holds(item))
     }
 
     /// Each item once, with how often it is there.

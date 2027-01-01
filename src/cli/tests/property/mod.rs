@@ -1,7 +1,12 @@
 //! Changes made at random: every loss is reported, and nothing else is (INV-1 to INV-5, INV-12, INV-13).
 
+mod condition;
+mod contracts;
 mod dialects;
 mod drawn;
+mod joined;
+mod marks;
+mod runs;
 
 use std::collections::BTreeMap;
 

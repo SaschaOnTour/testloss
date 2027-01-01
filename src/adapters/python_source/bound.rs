@@ -1,129 +1,84 @@
-//! Which names a scope gives a meaning to: `from unittest import skip as disabled`.
+//! Which names a piece of code binds in its own scope, whatever they mean there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use ruff_python_ast::visitor::{Visitor, walk_except_handler, walk_expr, walk_pattern, walk_stmt};
-use ruff_python_ast::{Alias, ExceptHandler, Expr, Identifier, Pattern, Stmt, StmtFunctionDef};
+use ruff_python_ast::{
+    Alias, ExceptHandler, Expr, ExprLambda, Identifier, Pattern, Stmt, StmtFunctionDef,
+};
 
-/// The modules whose names have a meaning here.
-const KNOWN: [&str; 3] = ["pytest", "unittest", "sys"];
+use super::flow::blocks;
+use crate::domain::function::Ignored;
 
-/// What `from pytest import *` or that of another module may bring that has one.
-const FROM_ALL: [&str; 7] = [
-    "deprecated_call",
-    "importorskip",
-    "mark",
-    "raises",
-    "skip",
-    "warns",
-    "xfail",
-];
-
-/// A known module, and the name in it if it is not the module itself.
-pub(super) type Meaning = (String, Option<String>);
-
-/// What a file or a function binds, without what the functions and classes in it do.
+/// Names that are bound, without those that the functions and classes in the code bind for themselves.
 #[derive(Default)]
 pub(super) struct Bound {
-    known: BTreeMap<String, Meaning>,
-    own: BTreeSet<String>,
+    names: BTreeSet<String>,
+    /// Those that stand for the ones outside: `global x`
+    outside: BTreeSet<String>,
 }
 
 impl Bound {
-    pub(super) fn by(body: &[Stmt]) -> Self {
+    pub(super) fn by(read: impl FnOnce(&mut Self)) -> BTreeSet<String> {
         let mut bound = Self::default();
-        bound.visit_body(body);
-        bound
+        read(&mut bound);
+        let Self { names, outside } = bound;
+        names.difference(&outside).cloned().collect()
     }
 
-    pub(super) fn by_function(function: &StmtFunctionDef) -> Self {
-        let mut bound = Self::by(&function.body);
-        for parameter in &*function.parameters {
-            bound.own(parameter.name());
-        }
-        bound
-    }
-
-    /// The meanings in this scope, if the ones `around` it have those. A name that has a known meaning
-    /// and another one, as after `except ImportError`, keeps the known one.
-    pub(super) fn within(self, around: &BTreeMap<String, Meaning>) -> BTreeMap<String, Meaning> {
-        let mut meanings = around.clone();
-        meanings.retain(|name, _| !self.own.contains(name));
-        meanings.extend(self.known);
-        meanings
-    }
-
-    fn own(&mut self, name: &str) {
-        self.own.insert(name.to_owned());
-    }
-
-    fn note(&mut self, name: &str, module: &str, part: Option<&str>) {
-        if KNOWN.contains(&module) {
-            let meaning = (module.to_owned(), part.map(str::to_owned));
-            self.known.insert(name.to_owned(), meaning);
-        } else {
-            self.own(name);
-        }
-    }
-
-    fn part(&mut self, module: &str, import: &Alias) {
-        if import.name.as_str() == "*" {
-            for name in FROM_ALL {
-                self.note(name, module, Some(name));
+    pub(super) fn by_function(function: &StmtFunctionDef) -> BTreeSet<String> {
+        Self::by(|bound| {
+            bound.visit_body(&function.body);
+            for parameter in &*function.parameters {
+                bound.note(parameter.name());
             }
-        } else {
-            self.note(new_name(import), module, Some(&import.name));
-        }
+        })
     }
 
-    /// `expect = pytest.raises`, also several at once.
-    fn assigned(&mut self, target: &Expr, value: &Expr) {
-        match (target, value) {
-            (Expr::Tuple(targets), Expr::Tuple(values)) => {
-                let both = targets.iter().zip(values);
-                both.for_each(|(target, value)| self.assigned(target, value));
+    pub(super) fn by_lambda(lambda: &ExprLambda) -> BTreeSet<String> {
+        Self::by(|bound| {
+            for parameter in lambda.parameters.iter().flat_map(|all| &**all) {
+                bound.note(parameter.name());
             }
-            (Expr::Name(name), Expr::Attribute(part)) => {
-                let module = part
-                    .value
-                    .as_name_expr()
-                    .map_or("", |module| module.id.as_str());
-                self.note(&name.id, module, Some(&part.attr));
-            }
-            _ => {}
-        }
+        })
+    }
+
+    fn note(&mut self, name: &str) {
+        self.names.insert(name.to_owned());
     }
 }
 
-fn new_name(import: &Alias) -> &str {
-    import.asname.as_ref().unwrap_or(&import.name)
+/// The name that an import binds: `import a.b` binds `a`.
+pub(super) fn imported(import: &Alias) -> &str {
+    let first = || import.name.split('.').next().unwrap_or_default();
+    import
+        .asname
+        .as_ref()
+        .map_or_else(first, Identifier::as_str)
 }
 
 impl<'a> Visitor<'a> for Bound {
     fn visit_stmt(&mut self, statement: &'a Stmt) {
         match statement {
-            Stmt::FunctionDef(function) => self.own(&function.name),
-            Stmt::ClassDef(class) => self.own(&class.name),
-            Stmt::Import(import) => import.names.iter().for_each(|one| {
-                self.note(new_name(one), &one.name, None);
-            }),
+            Stmt::FunctionDef(function) => self.note(&function.name),
+            Stmt::ClassDef(class) => self.note(&class.name),
+            Stmt::Import(import) => import.names.iter().for_each(|one| self.note(imported(one))),
             Stmt::ImportFrom(import) => {
-                let module = import.module.as_ref().map_or("", Identifier::as_str);
-                import.names.iter().for_each(|name| self.part(module, name));
+                import.names.iter().for_each(|one| self.note(imported(one)));
             }
-            other => {
-                if let Stmt::Assign(one) = other {
-                    let targets = one.targets.iter();
-                    targets.for_each(|target| self.assigned(target, &one.value));
-                }
-                walk_stmt(self, other);
-            }
+            Stmt::Global(one) => self
+                .outside
+                .extend(one.names.iter().map(ToString::to_string)),
+            Stmt::Nonlocal(one) => self
+                .outside
+                .extend(one.names.iter().map(ToString::to_string)),
+            other => walk_stmt(self, other),
         }
     }
 
     fn visit_expr(&mut self, expression: &'a Expr) {
         match expression {
-            Expr::Name(name) if !name.ctx.is_load() => self.own(&name.id),
+            Expr::Name(name) if !name.ctx.is_load() => self.note(&name.id),
             // They have scopes of their own.
             Expr::Lambda(_)
             | Expr::ListComp(_)
@@ -136,7 +91,7 @@ impl<'a> Visitor<'a> for Bound {
 
     fn visit_except_handler(&mut self, handler: &'a ExceptHandler) {
         let ExceptHandler::ExceptHandler(one) = handler;
-        one.name.iter().for_each(|name| self.own(name));
+        one.name.iter().for_each(|name| self.note(name));
         walk_except_handler(self, handler);
     }
 
@@ -148,8 +103,73 @@ impl<'a> Visitor<'a> for Bound {
             _ => None,
         };
         if let Some(name) = name {
-            self.own(name);
+            self.note(name);
         }
         walk_pattern(self, pattern);
+    }
+}
+
+/// For each statement that defines a name how far something behind it in the block takes that name.
+pub(super) fn replaced(block: &[Stmt]) -> Vec<Ignored> {
+    let mut later: BTreeMap<String, Ignored> = BTreeMap::new();
+    let from_the_end = block.iter().rev().map(|statement| {
+        let taken = defined(statement).and_then(|name| later.get(name));
+        let taken = taken.copied().unwrap_or_default();
+        for name in Bound::by(|bound| bound.visit_stmt(statement)) {
+            let own = takes(statement, &name);
+            later
+                .entry(name)
+                .and_modify(|known| *known = own.max(*known))
+                .or_insert(own);
+        }
+        taken
+    });
+    let mut replaced: Vec<_> = from_the_end.collect();
+    replaced.reverse();
+    replaced
+}
+
+/// How far the statement gives the name it binds to something else.
+fn takes(statement: &Stmt, name: &str) -> Ignored {
+    if Mentions::by(name, statement) {
+        // `test_a = wrapped(test_a)` is the same test still.
+        Ignored::Never
+    } else if blocks(statement).is_empty() {
+        Ignored::Always
+    } else {
+        Ignored::Sometimes
+    }
+}
+
+/// Whether a name is read somewhere.
+struct Mentions<'n> {
+    name: &'n str,
+    is_read: bool,
+}
+
+impl<'n> Mentions<'n> {
+    fn by(name: &'n str, statement: &Stmt) -> bool {
+        let mut mentions = Self {
+            name,
+            is_read: false,
+        };
+        mentions.visit_stmt(statement);
+        mentions.is_read
+    }
+}
+
+impl<'a> Visitor<'a> for Mentions<'_> {
+    fn visit_expr(&mut self, expression: &'a Expr) {
+        let name = expression.as_name_expr();
+        self.is_read |= name.is_some_and(|name| name.ctx.is_load() && name.id == self.name);
+        walk_expr(self, expression);
+    }
+}
+
+pub(super) fn defined(statement: &Stmt) -> Option<&str> {
+    match statement {
+        Stmt::FunctionDef(function) => Some(&function.name.id),
+        Stmt::ClassDef(class) => Some(&class.name.id),
+        _ => None,
     }
 }

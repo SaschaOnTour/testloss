@@ -2,7 +2,9 @@
 //! have to do with it is tested in `tests/it`, with the program itself.
 
 mod cases;
+mod contracts;
 mod files;
+mod joins;
 mod lines;
 mod not_run;
 mod property;

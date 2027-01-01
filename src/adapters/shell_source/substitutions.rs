@@ -25,15 +25,35 @@ fn behind_here_document<'t>(token: &Token, behind: &'t [Token]) -> &'t [Token] {
     }
 }
 
-/// The commands in the word. One that cannot be taken apart is a matter for the running shell.
+/// The commands in the word that `bash` looks into before it runs the script.
 fn within(word: &str) -> Vec<String> {
+    let commands = commands_in(word).into_iter();
+    let read = commands.filter(|(form, _)| *form == Form::Parentheses);
+    read.map(|(_, commands)| commands).collect()
+}
+
+/// How commands within a word are written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Form {
+    /// `$(…)`
+    Parentheses,
+    /// `` `…` ``, which `bash` reads only when it gets there.
+    Backquotes,
+}
+
+/// The commands that run when the word is used, and so none in single quotes. A word that cannot be taken
+/// apart is a matter for the running shell.
+pub(super) fn commands_in(word: &str) -> Vec<(Form, String)> {
     let pieces = word::parse(word, &ParserOptions::default());
     in_pieces(word, &pieces.unwrap_or_default())
 }
 
-fn in_pieces(word: &str, pieces: &[WordPieceWithSource]) -> Vec<String> {
+fn in_pieces(word: &str, pieces: &[WordPieceWithSource]) -> Vec<(Form, String)> {
     let in_piece = |piece: &WordPieceWithSource| match &piece.piece {
-        WordPiece::CommandSubstitution(commands) => vec![commands.clone()],
+        WordPiece::CommandSubstitution(commands) => vec![(Form::Parentheses, commands.clone())],
+        WordPiece::BackquotedCommandSubstitution(commands) => {
+            vec![(Form::Backquotes, commands.clone())]
+        }
         WordPiece::DoubleQuotedSequence(inner) | WordPiece::GettextDoubleQuotedSequence(inner) => {
             in_pieces(word, inner)
         }
@@ -41,7 +61,7 @@ fn in_pieces(word: &str, pieces: &[WordPieceWithSource]) -> Vec<String> {
         WordPiece::ParameterExpansion(_) | WordPiece::ArithmeticExpression(_) => {
             let source = word.get(piece.start_index..piece.end_index);
             let inner = source.and_then(|source| source.strip_prefix('$'));
-            within(inner.unwrap_or_default())
+            commands_in(inner.unwrap_or_default())
         }
         _ => Vec::new(),
     };

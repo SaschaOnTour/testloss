@@ -16,8 +16,8 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
           "after": 1
         },
         "functions": {
-          "before": 10,
-          "after": 7
+          "before": 11,
+          "after": 8
         },
         "tests": {
           "before": 9,
@@ -231,6 +231,22 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
         "before": 1,
         "after": 0
       }
+    },
+    {
+      "file": "src/lib.rs",
+      "line": 33,
+      "kind": "weaker_contract",
+      "revision": "new",
+      "language": "rust",
+      "role": "helper",
+      "name": "promises",
+      "count": null,
+      "contract": {
+        "gone": [
+          "ensures(ret < 10)"
+        ],
+        "new": []
+      }
     }
   ],
   "renamed": [
@@ -258,6 +274,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "should_panic_lost": 1,
       "fewer_assertions": 1,
       "weaker_assertions": 1,
+      "weaker_contract": 1,
       "fewer_cases": 1,
       "snapshot_deleted": 1,
       "snapshot_changed": 1,
@@ -273,6 +290,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
         "should_panic_lost": 1,
         "fewer_assertions": 1,
         "weaker_assertions": 1,
+        "weaker_contract": 1,
         "fewer_cases": 1,
         "snapshot_deleted": 0,
         "snapshot_changed": 0,
@@ -287,6 +305,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
         "should_panic_lost": 0,
         "fewer_assertions": 0,
         "weaker_assertions": 0,
+        "weaker_contract": 0,
         "fewer_cases": 0,
         "snapshot_deleted": 0,
         "snapshot_changed": 0,
@@ -301,6 +320,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
         "should_panic_lost": 0,
         "fewer_assertions": 0,
         "weaker_assertions": 0,
+        "weaker_contract": 0,
         "fewer_cases": 0,
         "snapshot_deleted": 0,
         "snapshot_changed": 0,

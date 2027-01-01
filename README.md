@@ -1,12 +1,18 @@
 # testloss
 
-Lists the tests and assertions a change has lost, by comparing whole tests by name between a git
-revision and the working tree. It reads Rust, Python and shell.
+Safeguards the work of AI agents: it lists the tests and assertions a change has lost, and the contracts it
+made weaker. For that it compares whole tests by name between a git revision and the working tree. It
+reads Rust, Python and shell.
 
-When code is moved and rewritten in one go, a test can disappear without anyone noticing. The diff
-shows a deleted block and a new one, and a reviewer has to match them by hand. Coverage and a green
-test run do not help, since a test that is gone cannot fail. `testloss` compares the tests of both
-trees as a whole: one that moved is still there, one that is gone is reported, however much is new.
+An agent that is to make everything green has more than one way to get there. It can mend the code. It can
+also drop the test, take the assertion out, mark the test as ignored, or let a contract ask for less. Often
+nobody meant to: when code is moved and rewritten in one go, a test just does not arrive. Each time the run
+is green and the agent reports that it is done.
+
+Coverage and a green test run do not help, since a test that is gone cannot fail. The diff shows a deleted
+block and a new one, and agents write more of them than a person can match by hand. `testloss` compares
+the tests of both trees as a whole: one that moved is still there, one that is gone is reported, however
+much is new.
 
 ```console
 $ testloss --base main
@@ -33,13 +39,33 @@ src/app/tests/pipeline/coupling.rs:93
 src/app/tests/projection_secondary.rs:50 (in 3a2e8271)
   project_coupling_threshold_filter_is_warning: test vanished
 
-test vanished: 1, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 1, weaker assertions: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0
+test vanished: 1, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 1, weaker assertions: 0, weaker contract: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0
 ```
 
 A finding is a question and no verdict: the first test above moved its assertion into a helper, the
 second one is gone. There are no levels of severity and there is no comment that silences a
 finding. A test that was dropped on purpose stays in the report, and whoever reviews the change
 decides.
+
+## Working with agents
+
+**The agent runs it itself,** before it says that it is done. Then it hears of a lost test while it still knows
+what it did, and can bring it back. A few lines in `CLAUDE.md` or `AGENTS.md` are enough:
+
+```text
+Before a change is done, run `testloss --base "$(git merge-base main HEAD)"`. For each finding, first ask
+whether the loss was meant at all. If not, bring the test back. If so, say where the same thing is checked
+now, or why it no longer has to hold.
+```
+
+**The gate does not rely on that.** With findings `testloss` ends with exit code 1, so a step in CI is red. Since
+a loss can be meant, it needs a way to be let through. This project asks for a written reason: its gate is red
+until each finding has one in [docs/lost-tests.md](docs/lost-tests.md), which
+[scripts/lost_tests.py](scripts/lost_tests.py) checks. An agent can write such a reason itself, so somebody
+else holds it against the code, be it a person or a second agent.
+
+No comment and no attribute in the code silences a finding. What the configuration leaves out is set in one file, and
+a change to that file is pointed out in the report.
 
 ## Installation
 
@@ -87,15 +113,16 @@ quotes beside such a `case`, where nothing certain can be said.
 | test ignored | it is still there but no longer runs, or not always: newly `#[ignore]`, `skip`, `xfail`, or one of the ways below |
 | `should_panic` lost | |
 | fewer assertions | in the same test, where one that is never reached or compares constants does not count; a helper it now calls and that asserts is named beside it |
-| weaker assertions | as many as before, but fewer that say what a value is: `assert_eq!` became `assert!` |
+| weaker assertions | as many as before, but fewer that say what a value is: `assert_eq!` became `assert!` or `assert_ne!` |
+| weaker contract | Rust: a condition of `#[requires]`, `#[ensures]` or `#[invariant]` is gone or changed, or is checked in fewer builds, or callers have to keep a new one |
 | fewer cases | Rust: rows taken out of a table in a test, or `#[case]` above it |
 | snapshot deleted, changed | `*.snap`, without the header that `insta` writes |
 | test data deleted, lost lines | the files that the configuration names, in any encoding; of a binary file only that it is gone |
 
 A test that has another name but the same body, or that holds every assertion of the old one, is
 listed as renamed and is no finding. A test file that is split into several is no finding either.
-What is said of a function that is no test but asserts has `(helper)` behind its name; in JSON each
-finding and each rename has a `role`.
+What is said of a function that is no test but asserts or has a contract has `(helper)` behind its
+name; in JSON each finding and each rename has a `role`.
 
 Where the cause is not at the test itself, the report names it:
 
@@ -106,10 +133,11 @@ tests/it/orders.rs:12
 ```
 
 An assertion is never reached if no run can get to it: under `if false`, in the `else` of `if true`,
-or behind a `return` that always comes, also when both branches of an `if` have one. Such a condition
-is made of `true`, `false`, not, and, or; what the run decides is no finding, and neither is a
-`return` in a loop or a `match`. An assertion that compares constants is `assert!(true)` or
-`assert_eq!(1, 1)`. `assert!(false)` counts, since it checks that nothing gets there.
+in the second part of `false && …`, behind a `return` that always comes, also when each branch of an
+`if` or a `match` has one, or behind a loop that never ends. Such a condition is made of `true`,
+`false`, not, and, or; what the run decides is no finding. An assertion that compares constants is
+`assert!(true)` or `assert_eq!(1, 1)`. `assert!(false)` counts, since it checks that nothing gets
+there.
 
 ### Rust
 
@@ -121,10 +149,27 @@ A table is an array or `vec![…]` in the body of a test, outside its assertions
 the array of the new test that shares the most rows with it, and reported if that one is shorter.
 One of which no row is left is not reported, since it cannot be told what became of it.
 
+A contract is an attribute whose name is `requires`, `ensures` or `invariant`, also with `debug_` or
+`test_` before it, as `contracts`, `kani` and others have them. An `invariant` at an `impl` is one of
+each method in it. Its conditions count one by one, whatever joins them: `&&`, a comma or another
+attribute. Which of two asks for more is not known, so the report names the one that is gone and the
+one that is new:
+
+```text
+src/stock.rs:88
+  take (helper): weaker contract
+  gone: ensures(self.len() < old(self.len()))
+  new: ensures(self.len() <= old(self.len()))
+```
+
+A new `ensures` or `invariant` is no finding. A new `requires` is, since callers have to see to more.
+A function with a contract counts as one that asserts, so it is reported when it is gone.
+
 A test does not run if a `cfg` at it, its module or its file never holds in a test run, and only
 sometimes if that depends on the build, as `cfg(unix)` and `cfg(feature = "…")` do. It does not run
 either if no `mod`, `#[path]` or `include!` takes its file into a crate, or if `Cargo.toml` sets
-`test = false` for the target or `autotests = false`, or names another file for it. With
+`test = false` for the target or `autotests = false`, or names another file for it. Conditions in one
+file are taken together: under `cfg(unix)` nothing with `cfg(not(unix))` is ever there. With
 `required-features` it runs only sometimes. A file with no package above it is not judged.
 
 ### Python
@@ -136,11 +181,12 @@ The files are `test_*.py` and `*_test.py`. A test is a function or method whose 
 A decorator of `unittest` or `pytest` switches a test off, also under another name that an import or
 a variable of the file gives it, and so does one on its class, or `pytestmark` in its class or file.
 So do `__test__ = False`, a `skip` or `importorskip` outside any function, `collect_ignore` and
-`collect_ignore_glob` in a `conftest.py`, a later definition of the same name, and a class without a
-base whose name does not begin with `Test`. A test also gives itself up with `pytest.skip(…)`,
-`pytest.xfail(…)`, `self.skipTest(…)` or `raise SkipTest` that stands under no condition. What a name
-means is decided by the scope it stands in, so a method or a parameter `skip` is not the one of
-`pytest`.
+`collect_ignore_glob` in a `conftest.py`, anything later in its scope that takes its name, such as
+`test_a = None`, and a class that `pytest` does not collect: one without a base whose name does not begin
+with `Test`, or one with a constructor. A class has the marks of its bases in the same file. A test also gives itself up with `pytest.skip(…)`,
+`pytest.xfail(…)`, `self.skipTest(…)` or `raise SkipTest` if each way through it ends with one. A name
+means what the file last said of it above that place and in that scope, so a function or a parameter
+`skip` is not the one of `pytest`.
 
 `__test__ = False` at a class is no loss if another class of the file has it as a base and says
 `__test__ = True`.
@@ -159,12 +205,13 @@ scripts/hook-tests.sh:412 (in main)
   perhaps changed into: expect block "a file outside the project" (scripts/hook-tests.sh:415)
 ```
 
-What stands behind an `exit` or `exec` outside any function does not run, nor what `true` and `false`
-keep out, as in `false && …`. A script that writes a file and has a shell run it may run parts of
-itself in that way, so its `exit` is not taken for the end.
+What stands behind an `exit` or `exec` outside any function does not run, nor what stands behind a
+`break` in a loop or what `true` and `false` keep out, as in `false && …`. A script that writes a file
+and has a shell run it may run parts of itself in that way, so its `exit` is not taken for the end.
 
 A `test_` function runs no more if the script called it before, be it through other functions, and
-nothing that runs calls it now. The same holds for a case in a function. A name is a call wherever a
+nothing that runs calls it now, or if another function takes its name before it is called. The same
+holds for a case in a function. A name is a call wherever a
 command that is reached has it: among the arguments, in a list, or within `$(…)`, but not in what
 `echo` and `printf` only say. These may run though nothing names them:
 
@@ -209,18 +256,34 @@ configuration itself.
 - **Cases taken out of a table** in Python or shell, a `subTest` loop included, or out of a constant
   that a Rust test only names.
 - **Assertions behind the macros or functions of a project**, unless the configuration names them.
+- **One condition that took the place of another:** `cfg(unix)` that became `cfg(windows)`, another
+  `skipif`, or a feature that is no longer on by default. All that is compared is whether a test runs
+  always, sometimes or never.
+- **Conditions of a build in two files** that only together are never met: `cfg(unix)` at the `mod` and
+  `cfg(not(unix))` in its file. That test is reported as one that runs sometimes.
+- **An assertion whose verdict nobody hears:** one under `except AssertionError: pass`, in `suppress`, in
+  `catch_unwind`, in a closure that nothing calls, or before `|| true` in shell, and a test that became
+  `#[should_panic]`.
+- **What a contract asks through a function:** `#[ensures(is_sorted(&ret))]` says the same as before when
+  `is_sorted` itself asks for less.
+- **Contracts that are switched off** for a whole crate, as with `disable_contracts` of the crate `contracts`,
+  and those that Python keeps in decorators.
+- **Another `expected`** in `#[should_panic(expected = "…")]`.
 - **A check made without an assertion,** such as `expect_err` or `panic!` in Rust and `[ … ]` in
   bats, when the test itself remains.
 - **A test left early under a condition:** a `return` or `skipTest(…)` under an `if`, a
-  `std::process::exit`, or a `skip` in a parameter of `pytest`.
+  `std::process::exit`, or a `skip` in a parameter of `pytest`. Nor is a Python or bats test that is
+  only defined under an `if` which the run decides.
 - **Tests that a setup leaves out:** a `skip` in `setUp`, in a fixture or in the `setup` of bats, and
-  marks that come from another file.
+  marks that come from another file. The same goes for what Python code does to such lists and marks in
+  other ways than named above, such as `pytestmark += […]` and `collect_ignore.remove(…)`.
 - **An assertion under a condition of the build,** such as `#[cfg(unix)]` on the statement. On the
   test itself it is reported.
 - **A rewritten expectation** in an inline snapshot of `insta`. It is another expected value.
 - **Tests a build or a call leaves out** in other ways: `harness = false`, `members` and `exclude` of
   a workspace, modules made by a macro, and the options of `pytest` in `pytest.ini` or
-  `pyproject.toml`, such as `python_classes`, `testpaths`, `--ignore` and `--deselect`. The tests in
+  `pyproject.toml`, such as `python_classes`, `testpaths`, `--ignore` and `--deselect`, and the folders
+  that `pytest` passes over by itself, such as `build`, `dist` and `node_modules`. The tests in
   `examples` and `benches` are taken to run, though a plain `cargo test` leaves them out.
 - **A comparison of constants in shell.**
 - **A call taken out of a shell script** if the name still stands in another command, such as a usage
@@ -236,8 +299,10 @@ one. The list of the renames is short, and worth a look for that reason.
 
 ## What it may report though nothing is lost
 
-- **A Python class with `__test__ = False` whose tests a class in another file takes up.** A file is
-  read by itself, so the base class seems to be switched off.
+- **A Python class whose tests a class in another file takes up,** if it says `__test__ = False` or is
+  not collected by itself. A file is read by itself, so the base class seems to be switched off.
+- **A test split in two for two kinds of builds,** one under `cfg(unix)` and one under
+  `cfg(not(unix))`. Each of them runs only sometimes, and that the other fills the gap is not seen.
 - **A skip within a `with` that catches it,** if what stands there is a function of the project.
   `raises`, `assertRaises`, `suppress` and `subTest` are known.
 - **A shell script that leaves its calls to others,** such as one that became a library of another
@@ -245,6 +310,8 @@ one. The list of the renames is short, and worth a look for that reason.
   nothing in it calls the tests any more.
 - **Two tests of one name that changed places** and were changed on the way. The place goes before
   the assertions, or a test could make up for what another one in its place has lost.
+- **A condition of a contract in other words:** `x > 0` that became `0 < x`, or one that became stricter
+  without the old one in it, such as `ret < 99` that became `ret < 10`.
 
 ## How sure is it
 
@@ -254,6 +321,41 @@ repositories, one of which holds tests in all three languages. A second count of
 tests, made by other means, found no lost test that was missed and none that was reported without
 cause. [docs/evaluation.md](docs/evaluation.md) has the numbers and says what they do not show, and
 [docs/invariants.md](docs/invariants.md) what must always hold and what sees to it.
+
+## How it is built
+
+`testloss` is itself written by AI agents, so it is held to what it asks of others. An agent does not see its
+own blind spots, and one check has blind spots of its own. Each of these tools asks another question, and
+one command, `scripts/gate.sh`, runs most of them for every change. CI runs all of them. The results are those
+of 2027-01-01.
+
+| Tool | Question | Why it is here | Result |
+|---|---|---|---|
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | 134 `#[requires]` and `#[ensures]`. They alone notice 603 of 839 faults built in on purpose. |
+| Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
+| [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
+| [turtles](https://crates.io/crates/turtles-cli) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,300 changes, and none is left unnoticed. |
+| [rustqual](https://github.com/SaschaOnTour/rustqual) | Does the structure hold? | Agents tend to copy code, let files grow and reach across layers. The architecture is a file, `rustqual.toml`, and breaking it is red. | No findings, and no exception in the code. |
+| `ridx` | Who uses what? | Gives rustqual an index of the code, so that it can tell items of one name apart, and serves as the language server. | |
+| [proptest](https://crates.io/crates/proptest) | Does it hold for changes nobody thought of? | Makes trees at random, changes them and compares the report with what was really done. | They agree. |
+| [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) | Can any input bring it down? | Feeds random bytes to the readers of the three languages and of git's answers. | No crash so far. |
+| `cargo llvm-cov` | Which line does no test reach? | Shows gaps before the slower tools run. | More than 99 % of the lines are reached. |
+| `testloss` | Has this change lost a test? | It runs over its own changes, once as it is now and once as it was before, so that a change cannot hide its own losses. | Each loss has a reason in [docs/lost-tests.md](docs/lost-tests.md). |
+
+Clippy, `cargo deny`, `cargo shear`, `typos`, `shellcheck` and `actionlint` see to the rest, and Nix gives
+every machine the same versions of all tools.
+
+**The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
+of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
+share that only ever rises: 206 of 334, 425 of 606, and now 603 of 839.
+
+**What all of this did not find.** With everything green, two outside reviews still found wrong results. The
+second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.
+By now all 50 come out as expected. Tools find what somebody thought to ask, so somebody else has to look as
+well.
+
+[docs/adr](docs/adr) says why each decision was made and [docs/invariants.md](docs/invariants.md) which
+function keeps which rule.
 
 ## License
 

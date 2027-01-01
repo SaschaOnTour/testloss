@@ -3,8 +3,9 @@
 
 use std::slice;
 
-use super::test;
+use super::{clause, test};
 use crate::domain::compare::{Comparison, accounts_for_all_gone, compare};
+use crate::domain::contract::{Checked, Duty};
 use crate::domain::files::{File, all_bodies_stand, all_lines_stand, is_header, snapshot_body};
 use crate::domain::finding::{Kind, adds_up};
 use crate::domain::function::{Function, Ignored, LeftOut, Says};
@@ -129,7 +130,7 @@ fn a_multiset_holds_what_is_there_and_not_yet_taken_out() {
 /// One way in which a function can become weaker, and what the loss is called.
 type Weakening = (Kind, fn(&mut Function));
 
-const WEAKENINGS: [Weakening; 6] = [
+const WEAKENINGS: [Weakening; 7] = [
     (Kind::TestAttributeLost, |f| f.is_test = false),
     (Kind::TestIgnored, |f| f.ignored = Ignored::Sometimes),
     (Kind::TestIgnored, |f| {
@@ -140,12 +141,14 @@ const WEAKENINGS: [Weakening; 6] = [
     (Kind::WeakerAssertions, |f| {
         f.assertions[0].says = Says::ThatAConditionHolds;
     }),
+    (Kind::WeakerContract, |f| f.contract.clear()),
 ];
 
 #[test]
 fn whatever_became_weaker_is_named_or_the_result_is_wrong() {
     let before = Function {
         should_panic: true,
+        contract: vec![clause(Duty::Function, "x", Checked::Everywhere)],
         ..test("a", "a", 1, &["x", "y"])
     };
     for (kind, weaken) in WEAKENINGS {

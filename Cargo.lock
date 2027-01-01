@@ -1433,6 +1433,7 @@ dependencies = [
  "insta",
  "proc-macro2",
  "proptest",
+ "quote",
  "rayon",
  "ruff_python_ast",
  "ruff_python_codegen",

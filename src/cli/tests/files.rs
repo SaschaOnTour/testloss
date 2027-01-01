@@ -120,6 +120,16 @@ fn binary_test_data_has_no_lines_to_lose() {
 }
 
 /// `\xe4` is how older editors write `ä`, and no UTF-8.
+/// Three bytes at its beginning make no text of it.
+#[test]
+fn binary_test_data_stays_so_behind_a_mark() {
+    let binary = |last: &str| format!("\u{feff}a\0b\n{last}\n");
+    assert_eq!(
+        data(&[("data/a", &binary("c"))], &[("data/a", &binary("d"))]),
+        NONE
+    );
+}
+
 #[test]
 fn a_text_in_another_encoding_has_lines_too() {
     let mut repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
@@ -128,6 +138,42 @@ fn a_text_in_another_encoding_has_lines_too() {
     repo.write("data/a.txt", b"b\xf6r\r\none\r\n");
     let lost = ["data_shortened data/a.txt new 3->1 lines"];
     assert_eq!(repo.findings(), lost);
+}
+
+/// Writes a text in some encoding.
+type Writer<'a> = &'a dyn Fn(&str) -> Vec<u8>;
+
+/// The mark at the beginning names the encoding, and every other byte of a text like this is zero.
+#[test]
+fn a_text_in_utf_16_has_lines_too() {
+    let little = |text: &str| -> Vec<u8> {
+        let units = text.encode_utf16().flat_map(u16::to_le_bytes);
+        [0xff, 0xfe].into_iter().chain(units).collect()
+    };
+    let big = |text: &str| -> Vec<u8> {
+        let units = text.encode_utf16().flat_map(u16::to_be_bytes);
+        [0xfe, 0xff].into_iter().chain(units).collect()
+    };
+    let marked = |text: &str| [b"\xef\xbb\xbf", text.as_bytes()].concat();
+    let plain = |text: &str| text.as_bytes().to_vec();
+    let findings = |old: &[u8], new: &[u8]| {
+        let mut repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
+        repo.write("data/a.txt", old);
+        repo.commit();
+        repo.write("data/a.txt", new);
+        repo.findings()
+    };
+    let (old, new) = ("\u{e4}\r\nb\r\nc\r\n", "\u{e4}\nc\n");
+    let writers: [Writer; 4] = [&little, &big, &marked, &plain];
+    for before in writers {
+        for after in writers {
+            assert_eq!(
+                findings(&before(old), &after(new)),
+                ["data_shortened data/a.txt new 3->2 lines"]
+            );
+            assert_eq!(findings(&before(old), &after(old)), NONE);
+        }
+    }
 }
 
 #[test]
@@ -172,6 +218,9 @@ fn a_rule_at_the_top_of_a_snapshot_is_a_header_only_where_insta_wrote_it() {
     ] {
         let [old, new] = ["1", "2"].map(|value| format!("---\n{key}: {value}\n---\nx\n"));
         assert_eq!(changed(&old, &new), NONE, "{key}");
+        // Only a blank makes it an entry of the header.
+        let [old, new] = [old, new].map(|snapshot| snapshot.replace(": ", ":"));
+        assert_eq!(changed(&old, &new), snapshot_changed, "{key}");
     }
 }
 

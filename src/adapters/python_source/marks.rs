@@ -1,12 +1,14 @@
 //! What switches a test off.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::iter::once;
+use std::collections::BTreeMap;
 
-use ruff_python_ast::{Decorator, ExceptHandler, Expr, Stmt};
+use ruff_python_ast::{Decorator, Expr, Stmt};
+use ruff_text_size::Ranged;
 
-use super::flow::{is_skip_error, truth};
-use super::vocabulary::{is_from, last_name};
+use super::flow::{Reached, blocks, truth};
+use super::skips::is_skip_error;
+use super::vocabulary::{is_from, last_name, listed, root};
+use crate::domain::choice::Ways;
 use crate::domain::function::Ignored;
 
 /// The variable `pytest` reads the marks of a whole class or file from, or of one test.
@@ -14,187 +16,199 @@ const MARKS_OF_ALL: &str = "pytestmark";
 /// The variable that says whether a class, a file or a function holds tests at all.
 const HOLDS_TESTS: &str = "__test__";
 
-/// The marks of a file.
-pub(super) struct Marks<'a> {
-    /// How far a test is switched off by the names that the file gives to marks of its own.
-    named: BTreeMap<&'a str, Ignored>,
+/// The variable of a class or a file, or, with its name, of something in it: `test_a.__test__`
+type Variable<'a> = (Option<&'a str>, &'a str);
+
+/// What a class or a file says of its tests when it is read from its first statement to its last.
+#[derive(Clone, Default)]
+pub(super) struct Said<'a> {
+    /// How far each variable switches off what it stands for. What was said last counts.
+    variables: BTreeMap<Variable<'a>, Ignored>,
+    /// How far it gives itself up as a whole: `pytest.skip(…)` outside any function
+    given_up: Ignored,
 }
 
-impl<'a> Marks<'a> {
-    pub(super) fn of(file: &'a [Stmt]) -> Self {
-        let mut marks = Self {
-            named: BTreeMap::new(),
-        };
-        for (target, value) in file.iter().flat_map(assigned) {
-            marks.name(target, value);
-        }
-        marks
+impl<'a> Said<'a> {
+    pub(super) fn by(body: &'a [Stmt], reached: &Reached) -> Self {
+        let mut said = Self::default();
+        said.read(body, reached, Ignored::Never);
+        said
     }
 
-    /// Notes what the name stands for from here on. A mark can be made of those before it.
-    fn name(&mut self, target: &'a Expr, value: &Expr) {
-        let ignored = self.of_expression(value);
-        let name = target.as_name_expr();
-        self.named
-            .extend(name.map(|name| (name.id.as_str(), ignored)));
+    /// How far it switches all its tests off.
+    pub(super) fn of_all(&self) -> Ignored {
+        self.of_marks()
+            .max(self.of_test_variable().unwrap_or_default())
     }
 
-    pub(super) fn of_decorators(&self, decorators: &[Decorator]) -> Ignored {
-        let marks = decorators.iter().map(|d| self.of_expression(&d.expression));
-        marks.max().unwrap_or_default()
+    /// How far its `__test__` does, if it has one.
+    pub(super) fn of_test_variable(&self) -> Option<Ignored> {
+        self.variables.get(&(None, HOLDS_TESTS)).copied()
     }
 
-    /// The marks a class or a file gives to all its tests.
-    pub(super) fn of_body(&self, body: &[Stmt]) -> Ignored {
-        let marks = body.iter().map(|statement| self.of_statement(statement));
-        marks.max().unwrap_or_default()
+    /// How far its marks do.
+    pub(super) fn of_marks(&self) -> Ignored {
+        self.variable(None, MARKS_OF_ALL).max(self.given_up)
     }
 
-    /// The marks of a class whose tests another class takes up, so its own `__test__` does not matter.
-    pub(super) fn of_shared(&self, body: &[Stmt]) -> Ignored {
-        let others = body
-            .iter()
-            .filter(|statement| !holds_tests(statement, false));
-        let marks = others.map(|statement| self.of_statement(statement));
-        marks.max().unwrap_or_default()
+    /// How far it switches off what stands in it by this name.
+    pub(super) fn of_name(&self, name: &str) -> Ignored {
+        let marks = self.variable(Some(name), MARKS_OF_ALL);
+        marks.max(self.variable(Some(name), HOLDS_TESTS))
     }
 
-    /// The marks that a class or a file gives to what stands in it by name: `test_a.__test__ = False`
-    pub(super) fn of_names<'b>(&self, body: &'b [Stmt]) -> BTreeMap<&'b str, Ignored> {
-        let assigned = body.iter().flat_map(assigned);
-        let of_names = assigned.filter_map(|(target, value)| {
-            let name = target.as_attribute_expr()?.value.as_name_expr()?;
-            Some((name.id.as_str(), self.of_variable(target, value)))
-        });
-        let mut names = BTreeMap::new();
-        for (name, ignored) in of_names {
-            let known: &mut Ignored = names.entry(name).or_default();
-            *known = ignored.max(*known);
-        }
-        names
+    /// Whether it says for certain that there are tests: in itself, or in the class of this name.
+    pub(super) fn holds_tests(&self, class: Option<&str>) -> bool {
+        self.variables.get(&(class, HOLDS_TESTS)) == Some(&Ignored::Never)
     }
 
-    fn of_statement(&self, statement: &Stmt) -> Ignored {
-        let inner = nested(statement).into_iter().map(|body| self.of_body(body));
-        let inner = inner.max().unwrap_or_default().min(Ignored::Sometimes);
-        let own = match statement {
-            // It leaves out the file it stands in.
-            Stmt::Raise(one) if one.exc.as_deref().is_some_and(is_skip_error) => Ignored::Always,
-            Stmt::Expr(one) => of_call(&one.value),
-            other => {
-                let assigned = assigned(other).into_iter();
-                let own = assigned.map(|(target, value)| match target {
-                    Expr::Name(_) => self.of_variable(target, value).max(of_call(value)),
-                    _ => of_call(value),
-                });
-                own.max().unwrap_or_default()
+    fn variable(&self, of: Option<&str>, name: &str) -> Ignored {
+        self.variables.get(&(of, name)).copied().unwrap_or_default()
+    }
+
+    /// Reads on with statements that are left out as far as `left_out` says.
+    fn read(&mut self, body: &'a [Stmt], reached: &Reached, left_out: Ignored) {
+        let body = body.iter();
+        let body = body.filter(|one| reached.gets_to_without_skips(one.start()));
+        body.for_each(|statement| self.statement(statement, reached, left_out));
+    }
+
+    fn statement(&mut self, statement: &'a Stmt, reached: &Reached, left_out: Ignored) {
+        self.given_up = self.given_up.max(given_up_by(statement, left_out));
+        self.assign(statement);
+        let blocks = blocks(statement).into_iter();
+        blocks.for_each(|(block, own)| self.block(block, reached, left_out.max(own)));
+    }
+
+    fn block(&mut self, block: &'a [Stmt], reached: &Reached, left_out: Ignored) {
+        match left_out {
+            Ignored::Never => self.read(block, reached, left_out),
+            Ignored::Sometimes => {
+                let mut with_it = self.clone();
+                with_it.read(block, reached, left_out);
+                self.or(with_it);
             }
-        };
-        own.max(inner)
-    }
-
-    /// `pytestmark = …` and `__test__ = False`, by themselves or as the attribute of a test.
-    fn of_variable(&self, target: &Expr, value: &Expr) -> Ignored {
-        let name = last_name(target);
-        let marks = name.filter(|name| *name == MARKS_OF_ALL);
-        let marks = marks.map(|_| self.of_marks(value));
-        let holds = name.filter(|name| *name == HOLDS_TESTS);
-        let holds = holds.and_then(|_| truth(value)).filter(|holds| !holds);
-        let none = holds.map(|_| Ignored::Always);
-        marks.or(none).unwrap_or_default()
-    }
-
-    /// One mark, or a list of them.
-    fn of_marks(&self, marks: &Expr) -> Ignored {
-        let list: &[Expr] = match marks {
-            Expr::List(list) => &list.elts,
-            Expr::Tuple(tuple) => &tuple.elts,
-            one => std::slice::from_ref(one),
-        };
-        let marks = list.iter().map(|mark| self.of_expression(mark));
-        marks.max().unwrap_or_default()
-    }
-
-    fn of_expression(&self, mark: &Expr) -> Ignored {
-        let called = called(mark);
-        let name = last_name(called);
-        let own = name.filter(|_| called.is_name_expr());
-        let own = own.and_then(|name| self.named.get(name).copied());
-        let known = name.and_then(Switch::named);
-        let known = known.map(|switch| {
-            let truth = condition(mark).map(when_run);
-            truth.map_or(switch.without_condition, |truth| switch.under(truth))
-        });
-        known.or(own).unwrap_or_default()
-    }
-}
-
-/// A mark that `unittest` and `pytest` know.
-struct Switch {
-    /// Which value of its condition switches the test off, if it takes one.
-    wanted: Option<bool>,
-    without_condition: Ignored,
-}
-
-impl Switch {
-    fn named(name: &str) -> Option<Self> {
-        let (wanted, without_condition) = match name {
-            "skip" | "expectedFailure" => (None, Ignored::Always),
-            "skipIf" | "skipif" => (Some(true), Ignored::Sometimes),
-            "skipUnless" => (Some(false), Ignored::Sometimes),
-            "xfail" => (Some(true), Ignored::Always),
-            _ => return None,
-        };
-        Some(Self {
-            wanted,
-            without_condition,
-        })
-    }
-
-    /// How far it switches off if its condition holds, or if the run decides that.
-    fn under(&self, condition: Option<bool>) -> Ignored {
-        match (self.wanted, condition) {
-            (Some(wanted), Some(holds)) if holds == wanted => Ignored::Always,
-            (Some(_), Some(_)) => Ignored::Never,
-            (Some(_), None) => Ignored::Sometimes,
-            (None, _) => self.without_condition,
+            Ignored::Always => {}
         }
     }
+
+    /// Takes in what is said where a condition holds. What is not the same either way holds sometimes, and
+    /// what was not said before leaves nothing out.
+    fn or(&mut self, other: Self) {
+        self.given_up = other.given_up;
+        for (variable, ignored) in other.variables {
+            let before = self.variables.get(&variable).copied().unwrap_or_default();
+            if before != ignored {
+                self.variables.insert(variable, Ignored::Sometimes);
+            }
+        }
+    }
+
+    fn assign(&mut self, statement: &'a Stmt) {
+        for (target, value) in assigned(statement) {
+            self.marked(target, value);
+            let Some(name) = last_name(target) else {
+                continue;
+            };
+            let of = target.as_attribute_expr().map(|one| last_name(&one.value));
+            let ignored = match name {
+                MARKS_OF_ALL => of_marks(value),
+                HOLDS_TESTS => left_out_unless(truth(value)),
+                _ => continue,
+            };
+            match of {
+                // `x().__test__` and the like stand for nothing that is known.
+                Some(None) => {}
+                of => {
+                    self.variables.insert((of.flatten(), name), ignored);
+                }
+            }
+        }
+    }
+
+    /// Takes in a mark that is given by a call and not by `@`.
+    fn marked(&mut self, target: &'a Expr, value: &Expr) {
+        let name = target.as_name_expr().map(|name| name.id.as_str());
+        let mark = name.and_then(|name| Some((name, made_of(name, value)?)));
+        let mark = mark.map(|(name, ignored)| ((Some(name), MARKS_OF_ALL), ignored));
+        self.variables.extend(mark);
+    }
 }
 
-fn condition(mark: &Expr) -> Option<&Expr> {
-    let arguments = &mark.as_call_expr()?.arguments;
-    arguments.find_argument_value("condition", 0)
+/// What a call makes of the thing of this name: `test_a = pytest.mark.skip(test_a)`
+fn made_of(name: &str, value: &Expr) -> Option<Ignored> {
+    let call = value.as_call_expr()?;
+    let mut arguments = call.arguments.args.iter().filter_map(Expr::as_name_expr);
+    let is_of_it = arguments.any(|argument| argument.id == name);
+    is_of_it.then(|| of_mark(&call.func))
+}
+
+fn left_out_unless(holds: Option<bool>) -> Ignored {
+    holds.map_or(Ways::ANY, Ways::from).leaves_out(true)
+}
+
+pub(super) fn of_decorators(decorators: &[Decorator]) -> Ignored {
+    let marks = decorators.iter().map(|d| of_mark(&d.expression));
+    marks.max().unwrap_or_default()
+}
+
+/// One mark, or a list of them.
+fn of_marks(marks: &Expr) -> Ignored {
+    let marks = listed(marks).iter().map(of_mark);
+    marks.max().unwrap_or_default()
+}
+
+fn of_mark(mark: &Expr) -> Ignored {
+    let (function, arguments) = match mark {
+        Expr::Call(call) => (&*call.func, Some(&call.arguments)),
+        name => (name, None),
+    };
+    let Some(switch) = last_name(function).filter(|_| is_known(function)) else {
+        return Ignored::Never;
+    };
+    let named = arguments.and_then(|all| all.find_keyword("condition"));
+    let named = named.map(|one| std::slice::from_ref(&one.value));
+    let conditions = named
+        .or(arguments.map(|all| &*all.args))
+        .unwrap_or_default();
+    let any = || any_holds(conditions);
+    let first = || any_holds(conditions.get(..1).unwrap_or_default());
+    match switch {
+        "skip" | "expectedFailure" => Ignored::Always,
+        // Any of them switches off, and so does the mark without one.
+        "skipif" | "xfail" if conditions.is_empty() => Ignored::Always,
+        "skipif" | "xfail" => any().leaves_out(false),
+        "skipIf" | "skipUnless" if conditions.is_empty() => Ignored::Sometimes,
+        "skipIf" => first().leaves_out(false),
+        "skipUnless" => first().leaves_out(true),
+        _ => Ignored::Never,
+    }
+}
+
+fn any_holds(conditions: &[Expr]) -> Ways {
+    let conditions = conditions.iter().map(when_run);
+    conditions.fold(Ways::FAILS, Ways::or)
 }
 
 /// Whether the condition of a mark holds. A text is one that `pytest` runs as code.
-fn when_run(condition: &Expr) -> Option<bool> {
-    truth(condition).filter(|_| !condition.is_string_literal_expr())
+fn when_run(condition: &Expr) -> Ways {
+    let truth = truth(condition).filter(|_| !condition.is_string_literal_expr());
+    truth.map_or(Ways::ANY, Ways::from)
 }
 
-/// Whether the statement is `__test__ = …` with this value.
-pub(super) fn holds_tests(statement: &Stmt, wanted: bool) -> bool {
-    let mut assigned = assigned(statement).into_iter();
-    assigned
-        .any(|(name, value)| last_name(name) == Some(HOLDS_TESTS) && truth(value) == Some(wanted))
-}
-
-/// The classes of which the file says so from outside: `TestA.__test__ = True`
-pub(super) fn switched_on(file: &[Stmt]) -> BTreeSet<&str> {
-    let statements = file.iter().filter(|statement| holds_tests(statement, true));
-    let targets = statements.flat_map(assigned).map(|(target, _)| target);
-    let classes = targets.filter_map(|target| target.as_attribute_expr()?.value.as_name_expr());
-    classes.map(|class| class.id.as_str()).collect()
+/// Whether it is something of `pytest` or `unittest`, and no function that only has the name.
+fn is_known(path: &Expr) -> bool {
+    let module = path.as_attribute_expr().and_then(|one| root(&one.value));
+    module.is_some_and(|module| matches!(module.id.as_str(), "pytest" | "unittest"))
 }
 
 /// What a statement gives a value to, and that value.
 fn assigned(statement: &Stmt) -> Vec<(&Expr, &Expr)> {
     match statement {
-        Stmt::Assign(one) => one
-            .targets
-            .iter()
-            .map(|target| (target, &*one.value))
-            .collect(),
+        Stmt::Assign(one) => {
+            let targets = one.targets.iter();
+            targets.map(|target| (target, &*one.value)).collect()
+        }
         Stmt::AnnAssign(one) => {
             let value = one.value.iter();
             value.map(|value| (&*one.target, &**value)).collect()
@@ -203,43 +217,38 @@ fn assigned(statement: &Stmt) -> Vec<(&Expr, &Expr)> {
     }
 }
 
-/// `pytest.skip(…)` and `pytest.importorskip(…)` outside any function
-fn of_call(value: &Expr) -> Ignored {
-    let calls = |name| {
-        let call = value.as_call_expr();
-        call.is_some_and(|call| is_from(&call.func, "pytest", name))
+/// How far the statement leaves out the file it stands in, if it is left out itself as far as `left_out`
+/// says.
+fn given_up_by(statement: &Stmt, left_out: Ignored) -> Ignored {
+    let as_a_whole = match left_out {
+        Ignored::Never => Ignored::Always,
+        other => other,
     };
-    if calls("skip") {
-        Ignored::Always
-    } else if calls("importorskip") {
-        Ignored::Sometimes
-    } else {
-        Ignored::Never
-    }
+    let for_certain = gives_up(statement).then_some(as_a_whole);
+    let perhaps = may_give_up(statement).then_some(Ignored::Sometimes);
+    for_certain.max(perhaps).unwrap_or_default()
 }
 
-/// The blocks of a statement that run only under a condition.
-pub(super) fn nested(statement: &Stmt) -> Vec<&[Stmt]> {
+/// `pytest.skip(…)` or `raise SkipTest`
+fn gives_up(statement: &Stmt) -> bool {
     match statement {
-        Stmt::If(choice) => {
-            let others = choice.elif_else_clauses.iter().map(|other| &*other.body);
-            once(&*choice.body).chain(others).collect()
-        }
-        Stmt::Try(attempt) => {
-            let handlers = attempt.handlers.iter().map(|handler| match handler {
-                ExceptHandler::ExceptHandler(handler) => &*handler.body,
-            });
-            let ends = once(&*attempt.orelse).chain(once(&*attempt.finalbody));
-            once(&*attempt.body).chain(handlers).chain(ends).collect()
-        }
-        _ => Vec::new(),
+        Stmt::Raise(one) => one.exc.as_deref().is_some_and(is_skip_error),
+        other => calls(other, "skip"),
     }
 }
 
-/// What is called, or the expression itself if it is no call.
-fn called(expression: &Expr) -> &Expr {
-    match expression {
-        Expr::Call(call) => &call.func,
-        name => name,
-    }
+/// `pytest.importorskip(…)`
+fn may_give_up(statement: &Stmt) -> bool {
+    calls(statement, "importorskip")
+}
+
+fn calls(statement: &Stmt, name: &str) -> bool {
+    let value = match statement {
+        Stmt::Expr(one) => Some(&*one.value),
+        Stmt::Assign(one) => Some(&*one.value),
+        Stmt::AnnAssign(one) => one.value.as_deref(),
+        _ => None,
+    };
+    let call = value.and_then(Expr::as_call_expr);
+    call.is_some_and(|call| is_from(&call.func, "pytest", name))
 }

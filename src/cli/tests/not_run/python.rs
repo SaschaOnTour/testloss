@@ -19,7 +19,7 @@ fn a_test_whose_name_is_taken_by_a_later_one_does_not_run() {
     );
     assert_eq!(
         reasons(&[("test_a.py", &old)], &[("test_a.py", &new)]),
-        ["another of the same name follows and takes its place"]
+        ["something else of the same name follows and takes its place"]
     );
     let class = |second: &str| {
         format!(
@@ -99,8 +99,6 @@ fn an_assertion_that_is_not_reached_checks_nothing() {
     each(
         &[
             "return\n    assert f() == 1",
-            "if 1: pytest.skip('why')\n    assert f() == 1",
-            "if x: self.skipTest('why')\n    else: raise SkipTest\n    assert f() == 1",
             "sys.exit(0)\n    assert f() == 1",
             "exit()\n    assert f() == 1",
             "return\n    def g(): pass\n    assert f() == 1",
@@ -200,6 +198,7 @@ fn a_test_that_gives_itself_up_does_not_run() {
         ("with x: pytest.skip('why')", true),
         ("with x() as y, z():\n        pytest.skip('why')", true),
         ("with x(): raise SkipTest", true),
+        ("with x():\n        with y(): pytest.skip('why')", true),
         ("with pytest.raises(E): pytest.skip('why')", false),
         ("with suppress(SkipTest): raise SkipTest", false),
         ("with self.subTest('x'): self.skipTest('why')", false),
@@ -209,6 +208,10 @@ fn a_test_that_gives_itself_up_does_not_run() {
             false,
         ),
         ("with x():\n        y()\n        pytest.skip('why')", false),
+        (
+            "with x():\n        y = 1\n        pytest.skip('why')",
+            false,
+        ),
         ("suite.skipTest('why')", false),
         ("skip('why')", false),
         ("x.skip('why')", false),

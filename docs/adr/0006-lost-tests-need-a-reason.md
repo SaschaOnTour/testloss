@@ -20,6 +20,11 @@ compared with. A change that breaks how losses are found, and drops the test tha
 could hide that from the first. The second does not know the change. What only one of them finds
 needs a reason too, and so does a run of the older one that fails.
 
+A reason names a loss as it was found at the time, and a later change can move the file or go on
+with the test. So a longer history is judged in stretches, each up to the next commit that changed the
+file, with the two versions of its ends. What was green when it was written stays green. What is lost
+over the whole of it is shown beside that and turns nothing red.
+
 The file belongs to the gate. `testloss` does not read it, and its report always shows every loss.
 
 ## Consequences

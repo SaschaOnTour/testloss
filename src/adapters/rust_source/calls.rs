@@ -1,6 +1,6 @@
-//! Calls, and where the expression begins that such a call belongs to.
+//! Calls of functions and macros, and where the expression or the path begins that one belongs to.
 
-use proc_macro2::{Delimiter, TokenTree};
+use proc_macro2::{Delimiter, Ident, TokenTree};
 
 use super::items::{group, is_brace, is_punct, outside_angles};
 
@@ -57,4 +57,35 @@ fn receiver(before: &[TokenTree]) -> &[TokenTree] {
         (_, [TokenTree::Punct(sign), own @ ..]) if sign.as_char() == '>' => own,
         _ => receiver,
     }
+}
+
+/// The path before the name of a macro, as `insta::`. That of a macro of the standard library is left
+/// out, since it names the same one without.
+pub(super) fn path(before: &[TokenTree]) -> &[TokenTree] {
+    let mut others = before;
+    let mut names = Vec::new();
+    while let Some((rest, [one, two])) = others.split_last_chunk()
+        && is_punct(one, ':')
+        && is_punct(two, ':')
+    {
+        others = match rest {
+            [rest @ .., TokenTree::Ident(name)] if is_in_paths(name) => {
+                names.push(name.to_string());
+                rest
+            }
+            // The `::` in front of a path has no name before it, but perhaps a `return`.
+            _ => rest,
+        };
+    }
+    if matches!(&names[..], [only] if only == "std" || only == "core") {
+        &[]
+    } else {
+        before.split_at(others.len()).1
+    }
+}
+
+/// Whether the word can stand in a path, as all do but most keywords.
+fn is_in_paths(word: &Ident) -> bool {
+    let is_keyword = syn::parse2::<Ident>(TokenTree::from(word.clone()).into()).is_err();
+    !is_keyword || word == "crate" || word == "self" || word == "super"
 }

@@ -2,12 +2,14 @@
 //!
 //! They are read from the tokens and not from a syntax tree: a tree holds the body of `proptest!`
 //! and of every other macro as tokens anyway, and tests and assertions stand there too (ADR 1).
-//! The tree is only built to tell whether the file is Rust at all.
+//! The tree tells whether the file is Rust at all, and which places of it are never reached.
 
+mod around;
 mod attributes;
-mod branches;
 mod calls;
-mod cfg;
+mod condition;
+mod conjuncts;
+mod contract;
 mod files;
 mod flow;
 mod items;
@@ -34,8 +36,9 @@ pub(crate) struct RustReader {
 
 impl SourceReader for RustReader {
     fn source(&self, file: &File) -> Result<Source, Unreadable> {
-        let tokens = parse::tokens(file)?;
-        Ok(walk::source(tokens, &file.path, &self.vocabulary))
+        let (tokens, tree) = parse::parsed(file)?;
+        let reach = flow::reach(&tree);
+        Ok(walk::source(tokens, &reach, &file.path, &self.vocabulary))
     }
 }
 

@@ -54,9 +54,12 @@ pub(super) fn all_bodies_stand(before: &[&File], after: &[&File]) -> bool {
 /// Whether each line of the old texts still stands in one of the new ones.
 pub(super) fn all_lines_stand(before: &[&File], after: &[&File]) -> bool {
     let lines = |files: &[&File]| -> BTreeSet<Vec<u8>> {
-        let texts = files.iter().filter(|file| !file.content.contains(&0));
-        let lines = texts.flat_map(|file| file.content.split(|byte| *byte == b'\n'));
-        let lines = lines.map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec());
+        let texts = files.iter().filter_map(|file| text(&file.content));
+        let lines = texts.flat_map(|text| {
+            let lines = text.split(|byte| *byte == b'\n');
+            let lines = lines.map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec());
+            lines.collect::<Vec<_>>()
+        });
         lines.filter(|line| !line.is_empty()).collect()
     };
     lines(before).is_subset(&lines(after))
@@ -134,6 +137,7 @@ fn on(file: &File, kind: Kind, revision: Revision) -> Finding {
         count: None,
         new_helpers: Vec::new(),
         perhaps_now: None,
+        contract: None,
         because: None,
     }
 }
@@ -166,7 +170,11 @@ pub(super) fn is_header(cut: &[u8]) -> bool {
 /// Whether each entry between the two lines has a name that insta gives. A line that is set in
 /// belongs to the entry above it.
 fn is_from_insta(within: &[u8]) -> bool {
-    let is_known = |line: &[u8]| KEYS.iter().any(|key| line.starts_with(key));
+    let is_known = |line: &[u8]| {
+        let mut values = KEYS.iter().filter_map(|key| line.strip_prefix(*key));
+        // Only a blank or the end of the line makes it the name of an entry.
+        values.any(|value| matches!(value, [] | [b' ', ..]))
+    };
     let mut lines = within.split(|byte| *byte == b'\n');
     let is_part = |line: &[u8]| matches!(line, [] | [b' ' | b'-', ..]);
     lines.next().is_some_and(is_known) && lines.all(|line| is_part(line) || is_known(line))
@@ -194,6 +202,24 @@ fn without_return(line: &[u8]) -> &[u8] {
 /// A zero byte says that a file is no text. That is how `git` tells the two apart.
 fn is_binary(content: &[u8]) -> bool {
     content.contains(&0)
+}
+
+/// The text in the file as UTF-8, without the mark at its beginning that names another encoding. Only with
+/// that mark a text can hold zero bytes.
+#[ensures(ret.is_none() -> is_binary(content))]
+#[ensures(ret.as_ref().is_some_and(|text| is_binary(text)) -> is_binary(content))]
+pub(super) fn text(content: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let units = |order: fn([u8; 2]) -> u16, rest: &[u8]| {
+        let (units, _) = rest.as_chunks();
+        let units: Vec<_> = units.iter().map(|unit| order(*unit)).collect();
+        Cow::Owned(String::from_utf16_lossy(&units).into_bytes())
+    };
+    match content {
+        [0xff, 0xfe, rest @ ..] => Some(units(u16::from_le_bytes, rest)),
+        [0xfe, 0xff, rest @ ..] => Some(units(u16::from_be_bytes, rest)),
+        [0xef, 0xbb, 0xbf, rest @ ..] if !is_binary(rest) => Some(Cow::Borrowed(rest)),
+        _ => (!is_binary(content)).then_some(Cow::Borrowed(content)),
+    }
 }
 
 /// The snapshot without the header insta writes, which names the test's file and line.
@@ -226,8 +252,9 @@ fn other_content(before: &[u8], after: &[u8]) -> Option<Change> {
 /// The lines of a file that no longer stand in it. One that moved within it is still there, and a new
 /// line makes up for none that is gone. A binary file has no lines.
 fn lost_lines(before: &[u8], after: &[u8]) -> Option<Change> {
-    let old_lines: Multiset<_> = lines(before)?.collect();
-    let new_lines = lines(after).into_iter().flatten().collect();
+    let (before, after) = (text(before)?, text(after));
+    let old_lines: Multiset<_> = lines(&before).collect();
+    let new_lines = after.iter().flat_map(|after| lines(after)).collect();
     let count = Count {
         unit: Unit::Lines,
         before: old_lines.len(),
@@ -239,10 +266,8 @@ fn lost_lines(before: &[u8], after: &[u8]) -> Option<Change> {
     })
 }
 
-/// The lines, in whatever encoding they are, if this is a text.
-fn lines(content: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
-    let whole = content.strip_suffix(b"\n").unwrap_or(content);
-    let lines = whole.split(|byte| *byte == b'\n');
-    let lines = lines.map(without_return);
-    (!is_binary(content)).then(|| lines.filter(move |_| !content.is_empty()))
+fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let whole = text.strip_suffix(b"\n").unwrap_or(text);
+    let lines = whole.split(|byte| *byte == b'\n').map(without_return);
+    lines.filter(move |_| !text.is_empty())
 }

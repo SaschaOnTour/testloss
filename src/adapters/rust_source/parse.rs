@@ -10,8 +10,8 @@ use crate::ports::source_reader::Unreadable;
 /// program for lack of stack instead of naming the file.
 pub(super) const DEEPEST: usize = 1_000;
 
-/// The tokens of the file, or where and why it is no Rust.
-pub(super) fn tokens(file: &File) -> Result<TokenStream, Unreadable> {
+/// The tokens of the file and its syntax tree, or where and why it is no Rust.
+pub(super) fn parsed(file: &File) -> Result<(TokenStream, syn::File), Unreadable> {
     let source = text(file)?;
     let tokens: TokenStream = without_shebang(source)
         .parse()
@@ -23,9 +23,8 @@ pub(super) fn tokens(file: &File) -> Result<TokenStream, Unreadable> {
             "brackets stand too deep in each other",
         ));
     }
-    syn::parse2::<syn::File>(tokens.clone())
-        .map_err(|e| at_span(file, e.span(), &e.to_string()))?;
-    Ok(tokens)
+    let tree = syn::parse2(tokens.clone()).map_err(|e| at_span(file, e.span(), &e.to_string()))?;
+    Ok((tokens, tree))
 }
 
 pub(super) fn text(file: &File) -> Result<&str, Unreadable> {

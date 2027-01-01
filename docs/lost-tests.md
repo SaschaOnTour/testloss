@@ -18,13 +18,20 @@ older one finds needs a reason as well, or a change to testloss could hide its o
 A reason says where the same thing is checked now, or why it no longer has to hold. "Obsolete" or
 "refactored" is none.
 
-An entry holds for the change that adds it. After that it is a record, which stays as it is and
-covers no later loss.
+An entry holds for the change that adds it. The gate looks at a longer history in stretches, each up
+to the next commit that added an entry, so a later change can move the file without making an old
+entry wrong. After its change an entry is a record, which stays as it is and covers no later loss.
+What turns out to be wrong in one is put right below, under "Corrections".
 
 **For the review:** the gate sees that there is a reason, not that it is true. Whoever reviews a
 change goes through each entry it adds, looks up the old test, and checks in the code what the
 reason claims. The review is not done by whoever wrote the entry, person or agent. A reason that
 does not hold is a finding that stops the change.
+
+## Corrections
+
+- `a_report_as_json.snap`: of what was renamed each has a `language` too, and not only a `role` more.
+- `an_assertion_about_constants_checks_nothing`: its 14 cases stand there with 16 more, not 15.
 
 ## Entries
 
@@ -35,3 +42,16 @@ does not hold is a finding that stops the change.
 - helper_vanished 1->0 | only_a_header_is_cut_off_a_snapshot | src/domain/proofs.rs | the proof is now that of split_header, which cuts; that only a header of insta goes is held against every small text in every_small_text_keeps_the_contract_of_the_snapshot_header
 - fewer_assertions 1->0 | a_file_that_conftest_leaves_out_does_not_run | tests/it/not_run/conftest.rs | the one on a folder now stands in a_folder_that_conftest_leaves_out_does_not_run, beside one on twenty patterns
 - fewer_assertions 1->0 | findings_and_renames | src/cli/tests/lines.rs | that the exit code fits the findings now stands in the helper `findings` of tests/it/support.rs, where a real run ends with one; this function only takes the JSON apart
+- test_vanished | what_is_certain_is_what_holds_in_every_run | src/domain/tests/choice.rs | it tested `all` and `any`, which are gone; what took their place, `Ways::and` and `Ways::or`, is held against every run in two_pieces_end_as_their_runs_do, and `branches` in an_if_runs_and_ends_as_its_branches_say
+- test_vanished | an_if_leaves_when_every_run_takes_a_branch_that_does | src/domain/tests/choice.rs | it tested `always_leaves`, which is gone; `of_branches` took its place and is held against every run in an_if_runs_and_ends_as_its_branches_say
+- fewer_assertions 4->1 | no_way_to_hand_the_new_functions_out_gives_more_renames | src/domain/tests/renames.rs | the comparison stands in the helper `held_against_every_way`, where it now asks for the same number and not only for as many; the other two are calls of `asserting`, which only makes functions
+- fewer_cases 14->12 | an_assertion_that_is_not_reached_checks_nothing | src/cli/tests/not_run/python.rs | the two that skip within an `if` stand in a_test_gives_itself_up_if_each_way_through_it_does, since such a test is now reported as one that does not run
+- helper_vanished 2->0 | any | src/domain/choice.rs | the function is gone; `Ways::or` took its place, and two_pieces_end_as_their_runs_do holds it against every run
+- helper_vanished 3->0 | always_leaves | src/domain/choice.rs | the function is gone; `of_branches` took its place, and an_if_runs_and_ends_as_its_branches_say holds it against every run
+- weaker_contract gone: ensures((ret == Some(false)) == parts.contains(&Some(false))) gone: ensures((ret == Some(true)) == parts.iter().all(|part| *part == Some(true))) | all | src/cli/tests/property/joined.rs | it is another function of that name; the `all` of src/domain/choice.rs that had this contract is gone, `Ways::and` took its place, and two_pieces_end_as_their_runs_do holds it against every run
+- weaker_contract gone: ensures(nobody_stands_before_a_free_place(&ret, askers, &wishes)) gone: ensures(ret.iter().all(|(asker, place)| wishes(*asker).contains(place))) new: ensures(ret.iter().all(|(asker, place)| rounds.iter().any(|round| wishes(round, *asker).contains(place)))) new: ensures(rounds.last().is_none_or(|last| nobody_stands_before_a_free_place(&ret, askers, |asker| wishes(last, asker)))) | matched | src/domain/matching.rs | wishes now come in rounds; with one round both say what they said, and with more a place is one of some round and nobody misses a free one of the last
+- weaker_contract gone: ensures(ret.is_sorted_by_key(|function| &function.place)) new: ensures(ret.is_sorted_by_key(|function| content(function))) | in_order | src/domain/compare.rs | the file still comes first; within one the order now goes by what a function holds and only then by its line, so that tests which only change places are paired as before
+- weaker_contract gone: ensures(ret.iter().zip(conditions).all(|(branch, holds)| *holds != Some(false) || branch.body == Ignored::Always)) new: ensures(ret.iter().zip(conditions).all(|(branch, ways)| ways.holds() || branch.body == Ignored::Always)) | branches | src/domain/choice.rs | a condition is now a `Ways`, whose `holds` is what `!= Some(false)` was: whether any run finds it true
+- snapshot_changed | tests/it/snapshots/it__output__a_report_as_json.snap | the sample has one function more, whose contract lost a condition: its finding, its count, and one more among the functions of both sides are new; nothing else in it changed
+- snapshot_changed | tests/it/snapshots/it__output__a_report_as_text.snap | the sample has one function more, whose contract lost a condition: its finding, its count, and one more among the functions of both sides are new; nothing else in it changed
+- snapshot_changed | tests/it/snapshots/it__output__an_empty_report_says_what_was_compared.snap | the line of counts has `weaker contract: 0` more; nothing else in it changed

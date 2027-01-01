@@ -9,26 +9,34 @@ use contracts::ensures;
 struct Given {
     place_of: BTreeMap<usize, usize>,
     holder_of: BTreeMap<usize, usize>,
-    /// The places from which no exchange leads to a free one. That stays so, whatever is given later.
+    /// The places from which no exchange leads to a free one. That stays so to the end of the round,
+    /// whatever is given in it.
     exhausted: BTreeSet<usize>,
 }
 
-/// The place that each asker gets. `wishes` names those that suit one, the best first.
+/// The place that each asker gets. `wishes` names those that suit one, the best first. In each of the
+/// `rounds` they are at least those of the one before, so that what suits best is given first.
 ///
 /// This is the search for a largest matching along augmenting paths: who finds each place taken gets
 /// one all the same if its holder, or the holder of the place that one could move to, finds another.
 /// Whoever has got a place keeps one, so those that matter most come first.
 #[ensures(ret.keys().all(|asker| *asker < askers))]
 #[ensures(ret.values().collect::<BTreeSet<_>>().len() == ret.len())]
-#[ensures(ret.iter().all(|(asker, place)| wishes(*asker).contains(place)))]
-#[ensures(nobody_stands_before_a_free_place(&ret, askers, &wishes))]
-pub(crate) fn matched(
+#[ensures(ret.iter().all(|(asker, place)| rounds.iter().any(|round| wishes(round, *asker).contains(place))))]
+#[ensures(rounds.last().is_none_or(|last| nobody_stands_before_a_free_place(&ret, askers, |asker| wishes(last, asker))))]
+pub(crate) fn matched<R>(
     askers: usize,
-    wishes: impl Fn(usize) -> Vec<usize>,
+    rounds: &[R],
+    wishes: impl Fn(&R, usize) -> Vec<usize>,
 ) -> BTreeMap<usize, usize> {
     let mut given = Given::default();
-    for asker in 0..askers {
-        given.settle(asker, &wishes);
+    for round in rounds {
+        given.exhausted.clear();
+        for asker in 0..askers {
+            if !given.place_of.contains_key(&asker) {
+                given.settle(asker, |asker| wishes(round, asker));
+            }
+        }
     }
     given.place_of
 }

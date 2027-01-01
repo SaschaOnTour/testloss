@@ -76,6 +76,6 @@ fn is_blank(sign: char) -> bool {
 }
 
 fn unquoted(name: &str) -> &str {
-    let within = |quote| name.strip_prefix(quote)?.strip_suffix(quote);
+    let within = |mark| name.strip_prefix(mark)?.strip_suffix(mark);
     within('"').or_else(|| within('\'')).unwrap_or(name)
 }

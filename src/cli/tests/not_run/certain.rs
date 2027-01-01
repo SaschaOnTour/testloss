@@ -34,6 +34,9 @@ fn an_assertion_in_rust_that_no_run_can_get_to_checks_nothing() {
         &[
             "if !true { assert!(x); }",
             "if (false) { assert!(x); }",
+            "if unsafe { false } { assert!(x); }",
+            "if const { false } { assert!(x); }",
+            "return [cfg(any())]; assert!(x);",
             "if false && y { assert!(x); }",
             "if y && false { assert!(x); }",
             "if (y || true) && !true { assert!(x); }",
@@ -56,43 +59,43 @@ fn an_assertion_in_rust_that_no_run_can_get_to_checks_nothing() {
     );
 }
 
+/// Where some run gets to the assertion, or may get to it.
+const REACHED: &[&str] = &[
+    "if true { assert!(x); }",
+    "if true && y { assert!(x); }",
+    "if false || y { assert!(x); }",
+    "if y { assert!(x); }",
+    "if y { } else { assert!(x); }",
+    "if y { } else if false { } else { assert!(x); }",
+    "if y == false { assert!(x); }",
+    "if *true { assert!(x); }",
+    "let z = try { y?; return; }; assert!(x);",
+    "if y == &&false { assert!(x); }",
+    "if y & false { assert!(x); }",
+    "if f(false) { } else { assert!(x); }",
+    "if f(true) { return; } assert!(x);",
+    "match false { _ => { assert!(x); } }",
+    "if [false] { assert!(x); }",
+    "if y[f(false)] { assert!(x); }",
+    "if v.any(|y| y || false) { assert!(x); }",
+    "if match y { A => true, _ => false } { assert!(x); }",
+    "if y { return; } assert!(x);",
+    "if y { return; } else { } assert!(x);",
+    "if y { return; } else if z { return; } assert!(x);",
+    "if false { return; } assert!(x);",
+    "loop { if y { break; } return; } assert!(x);",
+    "while true { if y { break; } return; } assert!(x);",
+    "match y { A => { return; } _ => {} } assert!(x);",
+    "run(|| { return; }); assert!(x);",
+    "async { return; }.await; assert!(x);",
+    "fn g() { return; } assert!(x);",
+    "#[cfg(windows)] if true { return; } assert!(x);",
+    "assert!(false && x);",
+];
+
 #[test]
 fn an_assertion_in_rust_that_some_run_gets_to_counts() {
-    each(
-        &[
-            "if true { assert!(x); }",
-            "if true && y { assert!(x); }",
-            "if false || y { assert!(x); }",
-            "if y { assert!(x); }",
-            "if y { } else { assert!(x); }",
-            "if y { } else if false { } else { assert!(x); }",
-            "if y == false { assert!(x); }",
-            "if y == &&false { assert!(x); }",
-            "if y & false { assert!(x); }",
-            "if f(false) { } else { assert!(x); }",
-            "if f(true) { return; } assert!(x);",
-            "match false { _ => { assert!(x); } }",
-            "if [false] { assert!(x); }",
-            "if y[f(false)] { assert!(x); }",
-            "if v.any(|y| y || false) { assert!(x); }",
-            "if match y { A => true, _ => false } { assert!(x); }",
-            "if y { return; } assert!(x);",
-            "if y { return; } else { } assert!(x);",
-            "if y { return; } else if z { return; } assert!(x);",
-            "if false { return; } assert!(x);",
-            "loop { if y { break; } return; } assert!(x);",
-            "while true { if y { break; } return; } assert!(x);",
-            "while true { return; } assert!(x);",
-            "match y { A => { return; } _ => {} } assert!(x);",
-            "run(|| { return; }); assert!(x);",
-            "async { return; }.await; assert!(x);",
-            "fn g() { return; } assert!(x);",
-            "#[cfg(windows)] if true { return; } assert!(x);",
-            "assert!(false && x);",
-        ],
-        &NONE,
-        rust,
-    );
+    each(REACHED, &NONE, rust);
 }
 
 #[test]
@@ -101,6 +104,9 @@ fn an_assertion_in_python_that_no_run_can_get_to_checks_nothing() {
         &[
             "if False and y:/    assert x",
             "if not (y or True):/    assert x",
+            "if (y := False):/    assert x",
+            "lambda: False and self.assertTrue(x)",
+            "with sys.exit():/    assert x",
             "if True:/    g()/else:/    assert x",
             "if y:/    g()/elif True:/    g()/else:/    assert x",
             "if True:/    return/assert x",

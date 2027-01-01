@@ -1,3 +1,7 @@
+import os
+import pathlib
+import subprocess
+import tempfile
 import unittest
 
 import lost_tests
@@ -47,6 +51,14 @@ class Judged(unittest.TestCase):
         self.assertEqual(self.faults(fewer[:1], "", reason), [])
         self.assertEqual(len(self.faults(fewer[1:], "", reason)), 2)
 
+    def test_a_reason_holds_for_the_conditions_it_names(self):
+        reason = "- weaker_contract gone: ensures(a || b) new: ensures(c) | a | a.rs | the rule is gone\n"
+        weaker = finding("weaker_contract", count=None)
+        weaker["contract"] = {"gone": ["ensures(a || b)"], "new": ["ensures(c)"]}
+        self.assertEqual(self.faults([weaker], "", reason), [])
+        weaker["contract"]["gone"].append("ensures(d)")
+        self.assertEqual(len(self.faults([weaker], "", reason)), 2)
+
     def test_an_old_reason_cannot_be_removed_or_rewritten(self):
         for new in ("", REASON.replace("gone", "back")):
             self.assertIn("an old entry is gone: test_vanished | a | a.rs | the rule is gone",
@@ -83,6 +95,59 @@ class BothVersions(unittest.TestCase):
     def test_a_report_gives_its_findings(self):
         self.assertEqual(lost_tests.findings_of(1, '{"findings": [1]}', "x"), [1])
         self.assertEqual(lost_tests.findings_of(0, '{"findings": []}', "x"), [])
+
+
+class Stretches(unittest.TestCase):
+    def stretches(self, revision, changed, without=()):
+        return lost_tests.stretches(revision, changed, lambda commit: commit not in without)
+
+    def test_each_reason_is_judged_where_it_was_added(self):
+        now = lost_tests.WORKING_TREE
+        self.assertEqual(self.stretches("a", []), [("a", now)])
+        self.assertEqual(self.stretches("a", ["b", "c"]), [("a", "b"), ("b", "c"), ("c", now)])
+
+    def test_before_there_were_reasons_nobody_is_asked_for_one(self):
+        now = lost_tests.WORKING_TREE
+        self.assertEqual(self.stretches("a", ["b", "c"], "a"), [("b", "c"), ("c", now)])
+        self.assertEqual(self.stretches("a", [], "a"), [])
+
+
+class InARepository(unittest.TestCase):
+    """What git has to do with it, in a small repository of its own."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+        self.git("init", "--quiet")
+
+    def git(self, *arguments):
+        who = ["-c", "user.name=a", "-c", "user.email=a@example.org"]
+        return subprocess.run(["git", *who, *arguments], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files):
+        for name, text in files.items():
+            pathlib.Path(name).write_text(text, encoding="utf-8")
+        self.git("add", "--all", "--force")
+        self.git("commit", "--quiet", "--message", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def test_the_files_of_a_commit_stand_in_a_folder_with_all_revisions(self):
+        first = self.commit({"a": "1", "ignored": "1", ".gitignore": "ignored"})
+        second = self.commit({"a": "2"})
+        with lost_tests.files_of(first) as folder:
+            self.assertEqual(pathlib.Path(folder, "a").read_text(encoding="utf-8"), "1")
+            self.assertEqual(self.git("-C", folder, "show", f"{second}:a"), "2")
+            self.assertIn("ignored", self.git("-C", folder, "ls-files").split())
+        self.assertFalse(pathlib.Path(folder).exists())
+
+    def test_a_file_is_read_as_it_was_and_as_it_is(self):
+        first = self.commit({"a": "1"})
+        pathlib.Path("a").write_text("2", encoding="utf-8")
+        texts = [lost_tests.text_at(revision, "a") for revision in (first, lost_tests.WORKING_TREE)]
+        self.assertEqual(texts, ["1", "2"])
+        self.assertEqual(lost_tests.text_at(first, "b") + lost_tests.text_at(lost_tests.WORKING_TREE, "b"), "")
 
 
 class Entries(unittest.TestCase):
