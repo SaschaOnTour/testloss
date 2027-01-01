@@ -171,7 +171,8 @@ impl Settings {
             .chain(self.helpers.iter().map(|helpers| &helpers.files))
     }
 
-    fn parse(file: &Path, text: &str) -> Result<Self, SettingsError> {
+    /// The configuration that `text` is; `file` is only named in an error.
+    pub(crate) fn parse(file: &Path, text: &str) -> Result<Self, SettingsError> {
         let entries: Entries = toml::from_str(text).map_err(|cause| SettingsError::Invalid {
             file: file.to_owned(),
             cause: Box::new(cause),

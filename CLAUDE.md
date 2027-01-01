@@ -6,7 +6,7 @@ program does. `docs/invariants.md` says what must always hold, `docs/adr/` why t
 ## Before a change is done
 
 ```bash
-nix develop -c scripts/gate.sh           # the whole gate, about 11 minutes
+nix develop -c scripts/gate.sh           # the whole gate, about 5 minutes
 nix develop -c scripts/gate.sh --quick   # without the mutants, about 20 seconds, for in between
 ```
 
@@ -32,8 +32,11 @@ wrote it.
 - Whatever keeps the comparison from being complete is an error with exit code 2 that names the
   file. Nothing is left out in silence, and nothing panics on purpose.
 - Test names say what holds, not what is called.
+- A test that only needs the files before and after stands in `src/cli/tests` and compares them in
+  memory. `tests/it` starts the program and git, for what git, the disk and the command line have to
+  do with. Each mutant runs the tests that reach it, so a test there costs minutes in the gate.
 - A new language is an adapter that implements `SourceReader`, a rule in `settings` for its files, a
   line in `cli`, `RunRules` if other files say what a test run takes in, and its edges in
-  `rustqual.toml`. It also needs a dialect in `tests/it/property/dialects.rs` and a target in
+  `rustqual.toml`. It also needs a dialect in `src/cli/tests/property/dialects.rs` and a target in
   `fuzz/`.
 - `ridx` answers questions about the code and serves as the language server.

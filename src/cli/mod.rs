@@ -1,5 +1,8 @@
 //! The command line: wires the adapters together and turns the result into an exit code.
 
+#[cfg(test)]
+mod tests;
+
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +20,8 @@ use crate::app::check::{Check, CheckError};
 use crate::domain::finding::Report;
 use crate::domain::language::Language;
 use crate::ports::in_use::InUse;
-use crate::ports::repository::RepositoryError;
+use crate::ports::repository::{Repository, RepositoryError};
+use crate::ports::source_reader::Reading;
 
 const FOUND: u8 = 1;
 const FAILED: u8 = 2;
@@ -105,6 +109,18 @@ fn report(arguments: &Arguments) -> Outcome {
 fn check(arguments: &Arguments) -> Result<Report, Failure> {
     let repository = GitRepository::open(&arguments.repo)?;
     let (settings, in_use) = settings(arguments, repository.root())?;
+    let reading = SideBySide::new()?;
+    compared(&repository, &reading, &settings, &in_use, &arguments.base)
+}
+
+/// Compares `revision` with the working tree, in every language.
+fn compared(
+    repository: &dyn Repository,
+    reading: &dyn Reading,
+    settings: &Settings,
+    in_use: &InUse,
+    revision: &str,
+) -> Result<Report, Failure> {
     let rust = RustReader {
         vocabulary: Vocabulary {
             test_attributes: settings.test_attributes.clone(),
@@ -116,21 +132,21 @@ fn check(arguments: &Arguments) -> Result<Report, Failure> {
     };
     let shell = ShellReader {
         assertions: settings.assertions.clone(),
-        names: &settings,
+        names: settings,
     };
     let check = Check {
-        repository: &repository,
-        reading: &SideBySide::new()?,
+        repository,
+        reading,
         readers: &[
             (Language::Rust, &rust),
             (Language::Python, &python),
             (Language::Shell, &shell),
         ],
         run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
-        rules: &settings,
-        in_use: &in_use,
+        rules: settings,
+        in_use,
     };
-    Ok(check.run(&arguments.base)?)
+    Ok(check.run(revision)?)
 }
 
 fn settings(arguments: &Arguments, root: &Path) -> Result<(Settings, InUse), SettingsError> {
@@ -142,10 +158,13 @@ fn settings(arguments: &Arguments, root: &Path) -> Result<(Settings, InUse), Set
 
 /// Prints the report and returns how many findings it holds.
 fn print(report: &Report, format: Format) -> Result<usize, Failure> {
-    let text = match format {
+    io::stdout().write_all(render(report, format)?.as_bytes())?;
+    Ok(report.findings.len())
+}
+
+fn render(report: &Report, format: Format) -> Result<String, Failure> {
+    Ok(match format {
         Format::Text => text::render(report),
         Format::Json => json::render(report)?,
-    };
-    io::stdout().write_all(text.as_bytes())?;
-    Ok(report.findings.len())
+    })
 }

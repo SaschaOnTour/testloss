@@ -5,7 +5,6 @@ use std::os::unix::fs::symlink;
 
 use crate::support::{Repo, Run};
 
-const NONE: [&str; 0] = [];
 const TEST: &str = "#[test]\nfn a() {\n    assert!(x);\n}\n";
 
 fn run(repo: &Repo, args: &[&str]) -> Run {
@@ -77,58 +76,4 @@ fn a_configuration_outside_the_repository_is_pointed_out() {
     let said = run(&repo, &["--config", file]).stdout;
     let notice = format!("note: {file} stands outside the repository");
     assert!(said.contains(&notice), "{said}");
-}
-
-#[test]
-fn an_excluded_snapshot_or_data_file_is_not_compared() {
-    let settings = "exclude = [\"vendor/**\"]\ntest_data = [\"*.txt\"]\n";
-    let settings = ("testloss.toml", settings);
-    let excluded = [settings, ("vendor/a.snap", "a"), ("vendor/b.txt", "b")];
-    assert_eq!(Repo::changed(&excluded, &[settings]).findings(), NONE);
-}
-
-#[test]
-fn a_rule_at_the_top_of_a_snapshot_is_a_header_only_where_insta_wrote_it() {
-    let changed = |old: &str, new: &str| {
-        let repo = Repo::changed(&[("a.snap", old)], &[("a.snap", new)]);
-        repo.findings()
-    };
-    let snapshot_changed = ["snapshot_changed a.snap new"];
-    assert_eq!(
-        changed("---\nold\n---\nx\n", "---\nnew\n---\nx\n"),
-        snapshot_changed
-    );
-    assert_eq!(
-        changed("---\nkey: 1\n---\nx\n", "---\nkey: 2\n---\nx\n"),
-        snapshot_changed
-    );
-    for key in [
-        "source",
-        "assertion_line",
-        "description",
-        "expression",
-        "info",
-        "input_file",
-        "snapshot_kind",
-        "extension",
-        "created",
-        "creator",
-    ] {
-        let [old, new] = ["1", "2"].map(|value| format!("---\n{key}: {value}\n---\nx\n"));
-        assert_eq!(changed(&old, &new), NONE, "{key}");
-    }
-}
-
-#[test]
-fn how_lines_end_is_no_part_of_a_snapshot() {
-    let changed = |old: &str, new: &str| {
-        let repo = Repo::changed(&[("a.snap", old)], &[("a.snap", new)]);
-        repo.findings()
-    };
-    let snapshot = |line: usize| format!("---\nassertion_line: {line}\n---\nx\ny\n");
-    let windows = |line| snapshot(line).replace('\n', "\r\n");
-    assert_eq!(changed(&windows(1), &windows(2)), NONE);
-    assert_eq!(changed(&snapshot(1), &windows(1)), NONE);
-    assert_eq!(changed("x\ry", "xy").len(), 1);
-    assert_eq!(changed("\0\r\n", "\0\n").len(), 1);
 }

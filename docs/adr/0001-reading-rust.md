@@ -1,6 +1,6 @@
 # 1. Rust is checked with syn and read from its tokens
 
-Enforced by: `rustqual.toml` (`parser_only_in_its_adapter`), `tests/it/rust_reading.rs` (`functions_in_proptest_are_tests`)
+Enforced by: `rustqual.toml` (`parser_only_in_its_adapter`), `src/cli/tests/rust_reading.rs` (`functions_in_proptest_are_tests`)
 
 ## Context
 

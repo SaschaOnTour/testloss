@@ -1,18 +1,11 @@
-//! The program as its user runs it, against real repositories.
+//! The program as its user runs it, against real repositories. What it finds in the code of two
+//! trees is tested in `src/cli/tests`, without git and the disk.
 
-mod cases;
 mod configuration;
 mod errors;
-mod files;
 mod inputs;
-mod not_run;
+#[path = "../../src/cli/tests/lines.rs"]
+mod lines;
 mod output;
-mod property;
-mod python;
-mod renames;
-mod rust_reading;
-mod shared_suites;
-mod shell;
 mod support;
-mod tables;
 mod trees;

@@ -1,7 +1,7 @@
 //! Tests written for bats.
 
+use super::super::support::Repo;
 use super::{NONE, edited as edited_script};
-use crate::support::Repo;
 
 #[test]
 fn a_deleted_bats_test_has_vanished() {
@@ -93,6 +93,6 @@ fn the_brace_of_a_bats_test_can_stand_behind_any_blank() {
         "@test \"x\"{\n  true\n}\n",
     ] {
         let repo = Repo::new(&[("a.bats", script)]);
-        assert_eq!(repo.run(&["--base", "HEAD"]).code, 2, "{script}");
+        assert_eq!(repo.run().code, 2, "{script}");
     }
 }

@@ -1,6 +1,6 @@
 //! Which new test a vanished one is called by now (INV-11).
 
-use crate::support::Repo;
+use super::support::Repo;
 
 fn test(name: &str, body: &str) -> String {
     format!("#[test]\nfn {name}() {{\n{body}\n}}\n")

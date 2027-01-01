@@ -3,7 +3,7 @@
 mod bats;
 mod substitutions;
 
-use crate::support::Repo;
+use super::support::Repo;
 
 const NONE: [&str; 0] = [];
 const SETTINGS: (&str, &str) = (
@@ -89,13 +89,13 @@ fn another_expected_result_is_reported_with_the_call_it_became() {
         shown.findings(),
         ["test_vanished run clean \"x\" a-tests.sh:1 old 1->0 tests"]
     );
-    let text = shown.run(&["--base", "HEAD"]).stdout;
+    let text = shown.run().stdout;
     assert!(text.contains(hint), "{text}");
     // Only `clean` is shared, and that says nothing: another call has it too.
     let said = |before: &str, after: &str| {
         let (before, after) = (("a-tests.sh", before), ("a-tests.sh", after));
         let repo = Repo::changed(&[before, SETTINGS], &[after, SETTINGS]);
-        repo.run(&["--base", "HEAD"]).stdout
+        repo.run().stdout
     };
     for (before, after) in [
         ("run clean x\nrun clean z\n", "run clean y\nrun clean z\n"),
@@ -208,9 +208,9 @@ fn only_files_that_match_a_pattern_hold_tests() {
 
 /// What the program says to a file it cannot read.
 fn refused(file: &str, source: impl AsRef<[u8]>) -> String {
-    let repo = Repo::new(&[]);
+    let mut repo = Repo::new(&[]);
     repo.write(file, source);
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!((run.code, run.stdout.as_str()), (2, ""));
     run.stderr
 }
@@ -283,7 +283,7 @@ fn assertions_that_moved_into_a_helper_are_reported_with_it() {
     let old = "test_a() { assert_x; assert_y; }\n";
     let new = "test_a() { assert_x; check; }\ncheck() { assert_y; }\n";
     let repo = Repo::changed(&[("a-test.sh", old)], &[("a-test.sh", new)]);
-    let text = repo.run(&["--base", "HEAD"]).stdout;
+    let text = repo.run().stdout;
     let hint = "now calls check, which holds 1 assertion (a-test.sh:2)";
     assert!(text.contains(hint), "{text}");
 }
@@ -309,7 +309,7 @@ fn a_name_that_fits_nothing_is_pointed_out() {
         ],
         &[("testloss.toml", settings), ("a/a.sh", "run x\n")],
     );
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
     let notes: Vec<_> = run
         .stdout

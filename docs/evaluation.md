@@ -55,5 +55,5 @@ became `assert!(x.is_empty())` or the like. The finding asks for a look and is n
 ## What it does not show
 
 The repositories were written by few people and in one style. In Python and shell there were too few
-findings to say how often a report is wrong. The random changes of `tests/it/property` stand in for
+findings to say how often a report is wrong. The random changes of `src/cli/tests/property` stand in for
 that: there it is known what was done to each test.

@@ -1,8 +1,8 @@
 //! What a `conftest.py` keeps from running.
 
+use super::super::support::Repo;
 use super::python::TEST;
 use super::{NONE, changed, each, reasons};
-use crate::support::Repo;
 
 #[test]
 fn a_file_that_conftest_leaves_out_does_not_run() {
@@ -110,7 +110,7 @@ fn the_worst_of_several_conftests_counts() {
 #[test]
 fn a_conftest_that_cannot_be_read_is_an_error() {
     let repo = Repo::changed(&[], &[("conftest.py", "x = (")]);
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("conftest.py:1:"), "{}", run.stderr);
 }

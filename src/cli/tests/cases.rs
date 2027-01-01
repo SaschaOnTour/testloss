@@ -1,6 +1,6 @@
-//! The cases the build order names, each against a real repository.
+//! The cases the build order names, each with the two trees in memory.
 
-use crate::support::Repo;
+use super::support::Repo;
 
 const NONE: [&str; 0] = [];
 
@@ -187,7 +187,7 @@ fn assertions_moved_into_a_helper_are_reported_with_the_helper() {
         repo.findings(),
         ["fewer_assertions runs src/lib.rs:6 new 2->0 assertions"]
     );
-    let text = repo.run(&["--base", "HEAD"]).stdout;
+    let text = repo.run().stdout;
     assert!(
         text.contains("now calls check, which holds 2 assertions (src/lib.rs:1)"),
         "{text}"
@@ -243,7 +243,7 @@ fn a_file_that_does_not_parse_is_an_error_that_names_it() {
             ("src/broken.rs", "fn broken( {\n"),
         ],
     );
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!((run.code, run.stdout.as_str()), (2, ""));
     assert!(run.stderr.contains("src/broken.rs:1"), "{}", run.stderr);
 }

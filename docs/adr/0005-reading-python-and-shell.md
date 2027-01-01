@@ -1,6 +1,6 @@
 # 5. Python is read with Ruff's parser, shell with Brush's
 
-Enforced by: `rustqual.toml` (`python_parser_only_in_its_adapter`), `tests/it/shell/mod.rs` (`parentheses_and_cases_can_stand_sixteen_deep`)
+Enforced by: `rustqual.toml` (`python_parser_only_in_its_adapter`), `src/cli/tests/shell/mod.rs` (`parentheses_and_cases_can_stand_sixteen_deep`)
 
 ## Context
 

@@ -1,6 +1,6 @@
 //! Snapshots and test data (INV-12).
 
-use crate::support::{Files, Repo};
+use super::support::{Files, Repo};
 
 const NONE: [&str; 0] = [];
 
@@ -112,7 +112,7 @@ fn a_changed_line_of_test_data_counts_and_a_moved_or_added_one_does_not() {
 
 #[test]
 fn binary_test_data_has_no_lines_to_lose() {
-    let repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
+    let mut repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
     repo.write("data/a.bin", b"\0\xff\n\xfe\n");
     repo.commit();
     repo.write("data/a.bin", b"\0\xff\n");
@@ -122,7 +122,7 @@ fn binary_test_data_has_no_lines_to_lose() {
 /// `\xe4` is how older editors write `ä`, and no UTF-8.
 #[test]
 fn a_text_in_another_encoding_has_lines_too() {
-    let repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
+    let mut repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
     repo.write("data/a.txt", b"b\xe4r\none\ntwo\n");
     repo.commit();
     repo.write("data/a.txt", b"b\xf6r\r\none\r\n");
@@ -133,4 +133,58 @@ fn a_text_in_another_encoding_has_lines_too() {
 #[test]
 fn a_file_that_is_not_configured_is_not_test_data() {
     assert_eq!(changed(&[("data/a.json", "{}")], &[]), NONE);
+}
+
+#[test]
+fn an_excluded_snapshot_or_data_file_is_not_compared() {
+    let settings = "exclude = [\"vendor/**\"]\ntest_data = [\"*.txt\"]\n";
+    let settings = ("testloss.toml", settings);
+    let excluded = [settings, ("vendor/a.snap", "a"), ("vendor/b.txt", "b")];
+    assert_eq!(Repo::changed(&excluded, &[settings]).findings(), NONE);
+}
+
+#[test]
+fn a_rule_at_the_top_of_a_snapshot_is_a_header_only_where_insta_wrote_it() {
+    let changed = |old: &str, new: &str| {
+        let repo = Repo::changed(&[("a.snap", old)], &[("a.snap", new)]);
+        repo.findings()
+    };
+    let snapshot_changed = ["snapshot_changed a.snap new"];
+    assert_eq!(
+        changed("---\nold\n---\nx\n", "---\nnew\n---\nx\n"),
+        snapshot_changed
+    );
+    assert_eq!(
+        changed("---\nkey: 1\n---\nx\n", "---\nkey: 2\n---\nx\n"),
+        snapshot_changed
+    );
+    for key in [
+        "source",
+        "assertion_line",
+        "description",
+        "expression",
+        "info",
+        "input_file",
+        "snapshot_kind",
+        "extension",
+        "created",
+        "creator",
+    ] {
+        let [old, new] = ["1", "2"].map(|value| format!("---\n{key}: {value}\n---\nx\n"));
+        assert_eq!(changed(&old, &new), NONE, "{key}");
+    }
+}
+
+#[test]
+fn how_lines_end_is_no_part_of_a_snapshot() {
+    let changed = |old: &str, new: &str| {
+        let repo = Repo::changed(&[("a.snap", old)], &[("a.snap", new)]);
+        repo.findings()
+    };
+    let snapshot = |line: usize| format!("---\nassertion_line: {line}\n---\nx\ny\n");
+    let windows = |line| snapshot(line).replace('\n', "\r\n");
+    assert_eq!(changed(&windows(1), &windows(2)), NONE);
+    assert_eq!(changed(&snapshot(1), &windows(1)), NONE);
+    assert_eq!(changed("x\ry", "xy").len(), 1);
+    assert_eq!(changed("\0\r\n", "\0\n").len(), 1);
 }

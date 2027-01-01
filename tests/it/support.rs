@@ -4,8 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use serde_json::Value;
 use tempfile::TempDir;
+
+use crate::lines::findings_and_renames;
 
 /// A list of files: path and content.
 pub(crate) type Files<'a> = &'a [(&'a str, &'a str)];
@@ -100,38 +101,11 @@ impl Repo {
 
     /// The findings against `HEAD`, one line each.
     pub(crate) fn findings(&self) -> Vec<String> {
-        self.findings_and_renames().0
-    }
-
-    /// The findings and the renames against `HEAD`, one line each.
-    pub(crate) fn findings_and_renames(&self) -> (Vec<String>, Vec<String>) {
         let run = self.run(&["--base", "HEAD", "--format", "json"]);
-        let findings = run.lines("findings", finding);
-        let code = i32::from(!findings.is_empty());
-        assert_eq!(run.code, code, "exit code; stderr: {}", run.stderr);
-        let renames = run.lines("renamed", |r| {
-            format!("{} -> {}", at(&r["from"]), at(&r["to"]))
-        });
-        (findings, renames)
-    }
-
-    /// The findings against `HEAD` without the lines they stand in.
-    pub(crate) fn findings_without_lines(&self) -> Vec<String> {
-        let findings = self.findings().into_iter();
-        findings.map(|finding| without_line(&finding)).collect()
-    }
-
-    /// The renames against `HEAD`, one line each.
-    pub(crate) fn renames(&self) -> Vec<String> {
-        self.findings_and_renames().1
-    }
-}
-
-impl Run {
-    fn lines(&self, list: &str, line: impl Fn(&Value) -> String) -> Vec<String> {
-        let report: Value = serde_json::from_str(&self.stdout)
-            .unwrap_or_else(|e| panic!("no JSON ({e}); stderr: {}", self.stderr));
-        report[list].as_array().unwrap().iter().map(line).collect()
+        assert_ne!(run.code, 2, "{}", run.stderr);
+        let (findings, _) = findings_and_renames(&run.stdout);
+        assert_eq!(run.code, i32::from(!findings.is_empty()));
+        findings
     }
 }
 
@@ -143,42 +117,4 @@ impl From<Output> for Run {
             stderr: String::from_utf8(output.stderr).unwrap(),
         }
     }
-}
-
-/// Cuts the number out of `file:line`.
-pub(crate) fn without_line(finding: &str) -> String {
-    let words = finding.split(' ').map(|word| match word.rsplit_once(':') {
-        Some((file, line)) if line.parse::<usize>().is_ok() => file,
-        _ => word,
-    });
-    words.collect::<Vec<_>>().join(" ")
-}
-
-fn at(place: &Value) -> String {
-    let name = place["name"].as_str().unwrap();
-    let file = place["file"].as_str().unwrap();
-    format!("{name} {file}:{}", place["line"])
-}
-
-/// `kind name file:line revision before->after unit`, without what a finding does not have.
-fn finding(finding: &Value) -> String {
-    let text = |key: &str| finding[key].as_str().map(str::to_owned);
-    let line = finding["line"]
-        .as_u64()
-        .map_or(String::new(), |l| format!(":{l}"));
-    let count = &finding["count"];
-    let count = count["unit"]
-        .as_str()
-        .map(|unit| format!("{}->{} {unit}", count["before"], count["after"]));
-    [
-        text("kind"),
-        text("name"),
-        text("file").map(|file| file + &line),
-        text("revision"),
-        count,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" ")
 }

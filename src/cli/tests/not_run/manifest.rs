@@ -1,8 +1,8 @@
 //! What `Cargo.toml` says about the files that `cargo test` builds.
 
+use super::super::support::Repo;
 use super::targets::{PACKAGE, TEST};
 use super::{NONE, changed, reasons};
-use crate::support::Repo;
 
 fn manifest(entries: &str) -> String {
     format!("[package]\nname = \"x\"\n{entries}")
@@ -124,27 +124,27 @@ fn the_nearest_package_decides() {
 
 #[test]
 fn a_manifest_that_cannot_be_read_is_an_error_that_names_the_place() {
-    let repo = Repo::changed(
+    let mut repo = Repo::changed(
         &[PACKAGE],
         &[
             ("a/Cargo.toml", "[package]\nname = \n"),
             ("b/Cargo.toml", "x = é"),
         ],
     );
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!(run.code, 2);
     for place in ["a/Cargo.toml:2:", "b/Cargo.toml:1:"] {
         assert!(run.stderr.contains(place), "{}", run.stderr);
     }
     repo.write("testloss.toml", "exclude = [\"a/**\", \"b/**\"]\n");
-    assert_eq!(repo.run(&["--base", "HEAD"]).code, 0);
+    assert_eq!(repo.run().code, 0);
 }
 
 #[test]
 fn a_manifest_that_is_no_text_is_an_error() {
-    let repo = Repo::new(&[PACKAGE]);
+    let mut repo = Repo::new(&[PACKAGE]);
     repo.write("Cargo.toml", b"# \xff");
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert!(run.stderr.contains("Cargo.toml:1:3: "), "{}", run.stderr);
 }
 

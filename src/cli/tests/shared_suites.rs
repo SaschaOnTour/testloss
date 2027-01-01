@@ -1,6 +1,6 @@
 //! Tests without a test attribute, and tests that check through helpers.
 
-use crate::support::Repo;
+use super::support::Repo;
 
 const NONE: [&str; 0] = [];
 

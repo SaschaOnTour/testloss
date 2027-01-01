@@ -1,6 +1,6 @@
 //! What is read as a test and an assertion in Rust (INV-4, INV-7).
 
-use crate::support::Repo;
+use super::support::Repo;
 
 /// The checks that vanish when the file is emptied, as `name before->after unit`.
 fn read(source: &str) -> Vec<String> {
@@ -202,7 +202,7 @@ fn deeply_nested_code_is_read_and_too_deep_code_is_an_error() {
     };
     // The body is a pair of brackets itself.
     assert_eq!(read(&nested(999)), ["a 1->0 tests"]);
-    let run = Repo::new(&[("a.rs", &nested(100_000))]).run(&["--base", "HEAD"]);
+    let run = Repo::new(&[("a.rs", &nested(100_000))]).run();
     assert_eq!(run.code, 2);
     assert!(
         run.stderr.contains("a.rs:2:1009: brackets"),

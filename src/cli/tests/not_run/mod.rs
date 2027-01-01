@@ -13,7 +13,7 @@ mod rust;
 mod shell;
 mod targets;
 
-use crate::support::{Files, Repo};
+use super::support::{Files, Repo};
 
 pub(super) const NONE: [&str; 0] = [];
 
@@ -28,7 +28,7 @@ pub(super) fn edited(path: &str, before: &str, after: &str) -> Vec<String> {
 
 /// The `because:` of the report as text.
 pub(super) fn reasons(before: Files, after: Files) -> Vec<String> {
-    let run = Repo::changed(before, after).run(&["--base", "HEAD"]);
+    let run = Repo::changed(before, after).run();
     let lines = run
         .stdout
         .lines()

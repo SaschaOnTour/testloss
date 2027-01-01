@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use dialects::{BATS, CALLS, PYTHON, RUST, SETTINGS};
 use drawn::{Change, change};
 
-use crate::support::{Repo, without_line};
+use super::support::{Repo, without_line};
 
 const FILES: usize = 3;
 

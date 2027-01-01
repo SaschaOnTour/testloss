@@ -1,10 +1,10 @@
 //! Commands within `$(…)`: `bash -n` reads them, so a wrong one makes the script unreadable.
 
-use crate::support::Repo;
+use super::super::support::Repo;
 
 fn code(script: &str) -> i32 {
     let repo = Repo::new(&[("a-test.sh", script)]);
-    repo.run(&["--base", "HEAD"]).code
+    repo.run().code
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn what_bash_reads_only_when_it_runs_is_no_error() {
 fn a_wrong_command_is_reported_where_its_word_stands() {
     let script = "true\n  echo a \"$(if)\"\n";
     let repo = Repo::new(&[("a-test.sh", script)]);
-    let said = repo.run(&["--base", "HEAD"]).stderr;
+    let said = repo.run().stderr;
     assert!(said.contains("a-test.sh:2:10: the shell syntax"), "{said}");
 }
 
@@ -68,7 +68,7 @@ fn commands_that_stand_too_deep_in_each_other_are_an_error() {
     let nested = |depth: usize| format!("echo {}x{}", "$(echo ".repeat(depth), ")".repeat(depth));
     assert_eq!(code(&nested(16)), 0);
     let repo = Repo::new(&[("a-test.sh", &nested(17))]);
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!(run.code, 2);
     assert!(
         run.stderr.contains("too deep in each other"),

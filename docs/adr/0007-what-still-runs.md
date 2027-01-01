@@ -1,6 +1,6 @@
 # 7. A test that no longer runs is reported like one that is gone
 
-Enforced by: `tests/it/not_run/targets.rs` (`a_file_that_no_mod_takes_in_any_more_does_not_run`), `src/domain/source.rs` (`taken_in`), `rustqual.toml` (`configuration_format_only_in_its_adapter`)
+Enforced by: `src/cli/tests/not_run/targets.rs` (`a_file_that_no_mod_takes_in_any_more_does_not_run`), `src/domain/source.rs` (`taken_in`), `rustqual.toml` (`configuration_format_only_in_its_adapter`)
 
 ## Context
 

@@ -1,6 +1,6 @@
 //! Cases taken out of a test: rows of a table in its body, and `#[case]` above it.
 
-use crate::support::Repo;
+use super::support::Repo;
 
 /// The findings if the body of one test changes.
 fn edited(before: &str, after: &str) -> Vec<String> {

@@ -3,7 +3,7 @@
 mod marks;
 mod scopes;
 
-use crate::support::{Files, Repo};
+use super::support::{Files, Repo};
 
 const NONE: [&str; 0] = [];
 
@@ -166,7 +166,7 @@ fn assertions_that_moved_into_a_helper_are_reported_with_it() {
         );
         let new = new.replacen("    assert f()\n", "", 1);
         let repo = Repo::changed(&[("test_a.py", old)], &[("test_a.py", &new)]);
-        let text = repo.run(&["--base", "HEAD"]).stdout;
+        let text = repo.run().stdout;
         let hint = "now calls check, which holds 2 assertions (test_a.py:3)";
         assert!(text.contains(hint), "{text}");
     }
@@ -183,10 +183,10 @@ fn brackets_can_stand_a_thousand_deep() {
         assert_eq!(changed(&[], &[("test_a.py", &fine)]), NONE);
         // What is closed counts no more, and nothing but what is closed.
         let deeper = nested(&format!("{open}{open}{close}, "), close, 1001);
-        let run = Repo::changed(&[], &[("test_a.py", &deeper)]).run(&["--base", "HEAD"]);
+        let run = Repo::changed(&[], &[("test_a.py", &deeper)]).run();
         assert!(run.stderr.contains("too deep"), "{}", run.stderr);
         let deeper = nested(open, close, 1001);
-        let run = Repo::changed(&[], &[("test_a.py", &deeper)]).run(&["--base", "HEAD"]);
+        let run = Repo::changed(&[], &[("test_a.py", &deeper)]).run();
         assert_eq!(run.code, 2);
         let said = "test_a.py:1:1005: brackets stand too deep in each other";
         assert!(run.stderr.contains(said), "{}", run.stderr);
@@ -242,12 +242,12 @@ fn a_configured_name_asserts() {
 #[test]
 fn a_file_that_does_not_parse_is_an_error_that_names_it() {
     let repo = Repo::changed(&[], &[("test_a.py", "x = 1\ndef test_a(:\n")]);
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!((run.code, run.stdout.as_str()), (2, ""));
     assert!(run.stderr.contains("test_a.py:2:12: "), "{}", run.stderr);
-    let repo = Repo::new(&[]);
+    let mut repo = Repo::new(&[]);
     repo.write("test_a.py", b"# ok\n# \xc3\xa4\xff\n");
-    let run = repo.run(&["--base", "HEAD"]);
+    let run = repo.run();
     assert_eq!(run.code, 2);
     assert!(run.stderr.contains("test_a.py:2:4: "), "{}", run.stderr);
 }
