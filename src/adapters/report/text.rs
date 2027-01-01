@@ -82,7 +82,7 @@ fn finding(finding: &Finding, base: &str) -> String {
     });
     let hints: String = finding.new_helpers.iter().map(hint).collect();
     let successor = finding.perhaps_now.as_ref();
-    let successor = successor.map_or(String::new(), perhaps);
+    let successor = successor.map_or(String::new(), |now| perhaps(finding.kind, now));
     let contract = finding.contract.as_ref();
     let contract = contract.map_or(String::new(), weakened);
     let because = finding.because.as_ref();
@@ -107,6 +107,7 @@ fn role(role: Role) -> &'static str {
 fn title(kind: Kind) -> &'static str {
     match kind {
         Kind::TestVanished => "test vanished",
+        Kind::CaseChanged => "case changed",
         Kind::HelperVanished => "asserting helper vanished",
         Kind::TestAttributeLost => "test attribute lost",
         Kind::TestIgnored => "test ignored",
@@ -152,8 +153,12 @@ fn weakened(Weakened { gone, new }: &Weakened) -> String {
     gone.chain(new).collect()
 }
 
-fn perhaps(Named { file, line, name }: &Named) -> String {
-    format!("  perhaps changed into: {name} ({file}:{line})\n")
+fn perhaps(kind: Kind, Named { file, line, name }: &Named) -> String {
+    let said = match kind {
+        Kind::CaseChanged => "into",
+        _ => "perhaps now",
+    };
+    format!("  {said}: {name} ({file}:{line})\n")
 }
 
 fn renames(renames: &[Rename]) -> String {

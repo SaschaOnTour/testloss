@@ -63,6 +63,13 @@ impl GitRepository {
 }
 
 impl Repository for GitRepository {
+    fn file(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError> {
+        let list = self.list_before(&self.commit(revision)?)?;
+        let blobs = listing::blobs(&list, &|other| other == path)?;
+        let files = blobs::read(&self.git, blobs)?;
+        Ok(files.into_iter().next().map(|file| file.content))
+    }
+
     fn trees(
         &self,
         revision: &str,

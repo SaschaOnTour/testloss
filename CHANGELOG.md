@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+### Added
+- `case changed` for the call of a shell helper that is there with other words, with both sides. It was
+  reported as `test vanished`, in some cases with a hint. In the JSON it is the kind `case_changed`, so
+  whoever counted lost shell cases by `test_vanished` has to count both.
+- A vanished test or helper names the new one that holds all it asserted, as `perhaps now`.
+
+### Fixed
+- A change that took a name or a pattern out of `testloss.toml`, or excluded a file, hid what the same
+  change lost. The configuration of the older revision now counts as well.
+- A new test is no longer taken for a vanished one only because both hold an assertion that other tests
+  have too. Nine of ten words of the two have to be the same then, or the old one is reported as vanished.
+
+## [0.1.0] - 2027-01-01
+
 ### Added
 - Compares the tests and assertions of a git revision with those of the working tree, by name and
   over the whole repository, for Rust, Python and shell.

@@ -20,6 +20,9 @@ pub(crate) struct RepositoryError(pub(crate) String);
 
 /// Reads the two trees.
 pub(crate) trait Repository: Send + Sync {
+    /// What stood in the file of this path in `revision`, if it was there. A link is no file.
+    fn file(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError>;
+
     /// The files of `revision` and of the working tree whose path is `wanted`. Uncommitted and
     /// untracked files belong to the working tree, ignored ones do not.
     fn trees(

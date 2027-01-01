@@ -1,6 +1,7 @@
 //! Tests written in shell.
 
 mod bats;
+mod changed;
 mod substitutions;
 
 use super::support::Repo;
@@ -26,7 +27,7 @@ fn edited(before: &str, after: &str) -> Vec<String> {
 fn a_deleted_call_is_not_offset_by_a_new_one() {
     assert_eq!(
         edited("run clean \"x\"\n", "run clean \"y\"\n"),
-        ["test_vanished run clean \"x\" a-tests.sh:1 old 1->0 tests"]
+        ["case_changed run clean \"x\" a-tests.sh:1 old 1->0 tests"]
     );
 }
 
@@ -83,11 +84,11 @@ fn another_expected_result_is_reported_with_the_call_it_became() {
             &[SETTINGS, ("a-tests.sh", after)],
         )
     };
-    let hint = "perhaps changed into: run growth \"x\" (a-tests.sh:1)";
+    let hint = "case changed\n  into: run growth \"x\" (a-tests.sh:1)";
     let shown = repo("run growth \"x\"\nrun clean \"other\"\n");
     assert_eq!(
         shown.findings(),
-        ["test_vanished run clean \"x\" a-tests.sh:1 old 1->0 tests"]
+        ["case_changed run clean \"x\" a-tests.sh:1 old 1->0 tests"]
     );
     let text = shown.run().stdout;
     assert!(text.contains(hint), "{text}");
@@ -103,9 +104,9 @@ fn another_expected_result_is_reported_with_the_call_it_became() {
         ("run x\n", "run y\n"),
     ] {
         let text = said(before, after);
-        assert!(!text.contains("perhaps"), "{text}");
+        assert!(!text.contains("into: "), "{text}");
     }
-    assert!(said("run x a\n", "run x b\n").contains("perhaps changed into: run x b"));
+    assert!(said("run x a\n", "run x b\n").contains("into: run x b"));
 }
 
 #[test]

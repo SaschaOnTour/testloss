@@ -1,5 +1,6 @@
 //! The project's configuration file.
 
+mod both;
 mod origin;
 mod patterns;
 
@@ -8,12 +9,13 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+pub(crate) use both::Both;
 use patterns::Patterns;
 use serde::Deserialize;
 
 use crate::domain::language::Language;
 use crate::ports::in_use::InUse;
-use crate::ports::path_rules::{Call, HelperNames, PathRules, Unused};
+use crate::ports::path_rules::{Call, Unused};
 
 /// The file read when none is named.
 pub(crate) const DEFAULT_FILE: &str = "testloss.toml";
@@ -97,9 +99,9 @@ pub(crate) struct Settings {
     shell: Patterns,
     helpers: Vec<Helpers>,
     /// Attributes that make a function a test, beside the known ones.
-    pub(crate) test_attributes: Vec<String>,
+    test_attributes: Vec<String>,
     /// Macros and functions that assert, beside the known ones.
-    pub(crate) assertions: Vec<String>,
+    assertions: Vec<String>,
 }
 
 impl Settings {
@@ -124,6 +126,22 @@ impl Settings {
                 Ok((Self::default(), origin::in_use(&file, root, None)))
             }
             loaded => loaded,
+        }
+    }
+
+    /// The configuration that stood at `path` in the older `revision`.
+    pub(crate) fn of_revision(
+        revision: &str,
+        path: &str,
+        content: Vec<u8>,
+    ) -> Result<Self, SettingsError> {
+        let file = PathBuf::from(format!("{path} in {revision}"));
+        match String::from_utf8(content) {
+            Ok(text) => Self::parse(&file, &text),
+            Err(cause) => Err(SettingsError::Unreadable {
+                file,
+                cause: std::io::Error::new(ErrorKind::InvalidData, cause),
+            }),
         }
     }
 
@@ -163,12 +181,37 @@ impl Settings {
                 .any(|helpers| helpers.files.matches(path))
     }
 
+    /// The language of a file whose functions are to be compared, whether it is excluded or not.
+    fn language(&self, path: &str) -> Option<Language> {
+        if has_extension(path, "rs") {
+            Some(Language::Rust)
+        } else if self.is_python(path) {
+            Some(Language::Python)
+        } else {
+            self.is_shell(path).then_some(Language::Shell)
+        }
+    }
+
+    /// The helpers whose calls are tests in this file.
+    fn helpers_in(&self, path: &str) -> impl Iterator<Item = &str> {
+        let here = self.helpers.iter().filter(|h| h.files.matches(path));
+        here.flat_map(|h| &h.names).map(String::as_str)
+    }
+
     /// Every pattern of the configuration.
     fn patterns(&self) -> impl Iterator<Item = &Patterns> {
         let lists = [&self.excluded, &self.test_data, &self.python, &self.shell];
         lists
             .into_iter()
             .chain(self.helpers.iter().map(|helpers| &helpers.files))
+    }
+
+    /// What is named in vain, given all paths and all calls of helpers in both trees.
+    fn unused(&self, paths: &[String], calls: &[Call]) -> Vec<Unused> {
+        let patterns = self.patterns().flat_map(|patterns| patterns.unused(paths));
+        let helpers = self.helpers.iter();
+        let helpers = helpers.flat_map(|helpers| helpers.unused(calls));
+        patterns.map(Unused::Pattern).chain(helpers).collect()
     }
 
     /// The configuration that `text` is; `file` is only named in an error.
@@ -186,43 +229,4 @@ impl Settings {
 
 fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path).extension().is_some_and(|e| e == extension)
-}
-
-impl PathRules for Settings {
-    fn language(&self, path: &str) -> Option<Language> {
-        let language = if has_extension(path, "rs") {
-            Some(Language::Rust)
-        } else if self.is_python(path) {
-            Some(Language::Python)
-        } else {
-            self.is_shell(path).then_some(Language::Shell)
-        };
-        language.filter(|_| !self.is_excluded(path))
-    }
-
-    fn is_excluded(&self, path: &str) -> bool {
-        self.excluded.matches(path)
-    }
-
-    fn is_snapshot(&self, path: &str) -> bool {
-        has_extension(path, "snap") && !self.is_excluded(path)
-    }
-
-    fn is_test_data(&self, path: &str) -> bool {
-        self.test_data.matches(path) && !self.is_excluded(path)
-    }
-
-    fn unused(&self, paths: &[String], calls: &[Call]) -> Vec<Unused> {
-        let patterns = self.patterns().flat_map(|patterns| patterns.unused(paths));
-        let helpers = self.helpers.iter();
-        let helpers = helpers.flat_map(|helpers| helpers.unused(calls));
-        patterns.map(Unused::Pattern).chain(helpers).collect()
-    }
-}
-
-impl HelperNames for Settings {
-    fn helpers(&self, path: &str) -> Vec<&str> {
-        let here = self.helpers.iter().filter(|h| h.files.matches(path));
-        here.flat_map(|h| &h.names).map(String::as_str).collect()
-    }
 }

@@ -36,7 +36,7 @@ def functions(modules):
                 owner = block[1]
             elif line == "}":
                 owner = module
-            elif re.match(r"\s*#\[(?:requires|ensures)\(", line):
+            elif re.match(r"\s*#\[(?:test_)?(?:requires|ensures)\(", line):
                 waits = True
             elif function:
                 found[f"{owner}::{function[2]}"] = (bool(function[1]), waits)

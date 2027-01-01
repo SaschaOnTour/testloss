@@ -9,7 +9,7 @@ use crate::domain::function::Function;
 use crate::domain::language::Language;
 use crate::domain::source::{self, ByFile, Source};
 use crate::ports::in_use::InUse;
-use crate::ports::path_rules::{PathRules, Unused};
+use crate::ports::path_rules::{Loosened, PathRules, Unused};
 use crate::ports::repository::{Repository, RepositoryError, Trees};
 use crate::ports::run_rules::RunRules;
 use crate::ports::source_reader::{Reading, SourceReader, Unreadable};
@@ -182,10 +182,15 @@ impl Check<'_> {
                     .iter()
                     .any(|(_, r)| self.is_manifest(*r, path))
         };
-        self.repository.trees(revision, &wanted)
+        let mut trees = self.repository.trees(revision, &wanted)?;
+        let old: BTreeSet<_> = trees.before.iter().map(|file| file.path.as_str()).collect();
+        let is_left_out = |path: &str| self.rules.is_newly_excluded(path) && !old.contains(path);
+        trees.after.retain(|file| !is_left_out(&file.path));
+        Ok(trees)
     }
 
-    /// A change that loosens the configuration would otherwise hide its own losses (INV-9).
+    /// A change that loosens the configuration hides none of its own losses, and where it does so is said
+    /// (INV-9).
     /// What it names in vain may be misspelled, and then something was not compared.
     fn notices(&self, trees: &Trees, calls: &BTreeSet<(String, String)>) -> Vec<String> {
         let calls: Vec<_> = calls
@@ -193,8 +198,12 @@ impl Check<'_> {
             .map(|(f, h)| (f.as_str(), h.as_str()))
             .collect();
         let unused = self.rules.unused(&trees.paths, &calls);
+        let compared = trees.before.iter().map(|file| file.path.as_str());
+        let compared = compared.filter(|path| self.in_use.path.as_deref() != Some(path));
+        let loosened = self.rules.loosened(&compared.collect::<Vec<_>>(), &calls);
         changed(self.in_use, trees)
             .into_iter()
+            .chain(loosened.iter().map(looser))
             .chain(unused.iter().map(in_vain))
             .collect()
     }
@@ -214,8 +223,29 @@ fn changed(in_use: &InUse, trees: &Trees) -> Option<String> {
         ));
     };
     let before = trees.before.iter().find(|file| file.path == *path);
-    (before.map(|file| &file.content) != content.as_ref())
-        .then(|| format!("{file} is not the one of the older revision"))
+    let before = before.map(|file| &file.content);
+    let ending = match before {
+        None => ", which has none, so it was used for both",
+        Some(_) => "",
+    };
+    (before != content.as_ref())
+        .then(|| format!("{file} is not the one of the older revision{ending}"))
+}
+
+fn looser(loosened: &Loosened) -> String {
+    const ONLY: &str = "only the older configuration names";
+    match loosened {
+        Loosened::Name(name) => format!("{ONLY} {name}, which was looked for all the same"),
+        Loosened::Pattern { pattern, files } => {
+            format!("{ONLY} {pattern}, and files compared for that: {files}")
+        }
+        Loosened::Helper { name, files } => {
+            format!("{ONLY} the helper {name}, and files compared with it: {files}")
+        }
+        Loosened::Excluded { pattern, files } => {
+            format!("{pattern} is newly excluded, and files compared all the same: {files}")
+        }
+    }
 }
 
 fn in_vain(unused: &Unused) -> String {

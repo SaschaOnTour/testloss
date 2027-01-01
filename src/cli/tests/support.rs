@@ -120,6 +120,10 @@ impl Repo {
 }
 
 impl Repository for Repo {
+    fn file(&self, _: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError> {
+        Ok(self.before.get(path).cloned())
+    }
+
     fn trees(&self, _: &str, wanted: &dyn Fn(&str) -> bool) -> Result<Trees, RepositoryError> {
         let paths: BTreeSet<_> = self.before.keys().chain(self.after.keys()).collect();
         let files = |tree: &Tree| {

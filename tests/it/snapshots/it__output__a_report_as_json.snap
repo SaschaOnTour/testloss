@@ -268,6 +268,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
   "counts": {
     "findings": {
       "test_vanished": 2,
+      "case_changed": 0,
       "helper_vanished": 1,
       "test_attribute_lost": 1,
       "test_ignored": 1,
@@ -284,6 +285,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
     "by_language": {
       "rust": {
         "test_vanished": 2,
+        "case_changed": 0,
         "helper_vanished": 1,
         "test_attribute_lost": 1,
         "test_ignored": 1,
@@ -299,6 +301,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       },
       "python": {
         "test_vanished": 0,
+        "case_changed": 0,
         "helper_vanished": 0,
         "test_attribute_lost": 0,
         "test_ignored": 0,
@@ -314,6 +317,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       },
       "shell": {
         "test_vanished": 0,
+        "case_changed": 0,
         "helper_vanished": 0,
         "test_attribute_lost": 0,
         "test_ignored": 0,

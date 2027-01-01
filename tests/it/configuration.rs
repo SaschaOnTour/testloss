@@ -109,6 +109,26 @@ fn a_configuration_can_be_named() {
 }
 
 #[test]
+fn a_configuration_is_read_from_the_older_revision_too() {
+    for file in ["testloss.toml", "ci/extra.toml"] {
+        let names = (file, "[shell.helpers]\n\"a.sh\" = [\"expect\"]\n");
+        let repo = Repo::changed(
+            &[names, ("a.sh", "expect b\n")],
+            &[(file, ""), ("a.sh", "")],
+        );
+        let run = repo.run(&["--base", "HEAD", "--config", file]);
+        assert_eq!(run.code, 1, "{}", run.stderr);
+        let hint = "note: only the older configuration names the helper expect";
+        assert!(run.stdout.contains(hint), "{}", run.stdout);
+        assert!(
+            run.stdout.contains("expect b: test vanished"),
+            "{}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
 fn a_change_of_the_configuration_itself_is_pointed_out() {
     let repo = Repo::changed(&[], &[("testloss.toml", "exclude = [\"src/**\"]\n")]);
     let notice = "note: testloss.toml is not the one of the older revision";

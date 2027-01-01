@@ -1,49 +1,95 @@
-//! Which new call of a helper may be what became of a vanished one.
+//! Which new call of a helper is what became of a vanished one.
 //!
-//! The arguments of such a call are its identity, so a call with another word in it is gone. Beside
-//! the loss the report names the new call that shares an argument with it that no third call holds:
-//! a label, or the command that is tried. The loss is reported all the same, since a case that was
-//! dropped and one that was added can share a word too.
+//! The arguments of such a call are its identity, so a call with another word in it is another one. But
+//! mostly it is the old one, edited. It is taken for that if it shares an argument with the old one that
+//! no third call holds, such as a label or the command that is tried, or if most of its words are the same.
+//! The edit is reported all the same: it can be the expected result that turned around.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::ensures;
 
-use super::finding::Named;
 use super::function::Function;
+use super::likeness::Lexicon;
+use super::matching::matched;
+
+/// How much of a hundred words two calls must have in common. That is less than a rename needs, since it
+/// hides nothing.
+pub(super) const ALIKE: usize = 80;
 
 /// The names of the calls that hold an argument.
 type Holders<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-/// The new calls, and which argument stands in which call of either tree.
-pub(crate) struct Successors<'a> {
-    before: Holders<'a>,
-    after: Holders<'a>,
-    new: BTreeMap<&'a str, &'a Function>,
+/// What shows that one call became another. Each round adds to what the one before it takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round {
+    OnlyByAnArgument,
+    All,
 }
 
-impl<'a> Successors<'a> {
-    pub(crate) fn among(
-        before: &'a [Function],
-        after: &'a [Function],
-        new: &[&'a Function],
-    ) -> Self {
-        Self {
-            before: holders(before),
-            after: holders(after),
-            new: new.iter().map(|call| (call.name.as_str(), *call)).collect(),
-        }
-    }
+/// The new calls that may be what became of an old one, the best first.
+struct Candidates {
+    by_argument: Vec<usize>,
+    by_words: Vec<usize>,
+}
 
-    /// The new call that alone shares an argument with `gone`, which alone held it.
-    #[ensures(ret.as_ref().is_none_or(|now| now.name != gone.name))]
-    pub(crate) fn of(&self, gone: &Function) -> Option<Named> {
-        let successor = arguments(gone).find_map(|argument| {
-            only(self.before.get(argument))?;
-            self.new.get(only(self.after.get(argument))?)
+/// For each of the calls that are `gone` the one of the `new` ones that it became. Each of these stands for
+/// one, and none has the name of the old one, or that would not be gone. `before` and `after` are all
+/// functions of the two trees.
+#[ensures(ret.len() == gone.len())]
+#[ensures(ret.iter().flatten().collect::<BTreeSet<_>>().len() == ret.iter().flatten().count())]
+#[ensures(ret.iter().flatten().all(|place| !new[*place].words.is_empty()))]
+#[ensures(ret.iter().zip(gone).all(|(place, gone)| place.is_none_or(|place| new[place].name != gone.name)))]
+#[test_ensures(super::tests::plain::are_successors(&ret, gone, new, (before, after)))]
+pub(super) fn successors(
+    gone: &[&Function],
+    new: &[&Function],
+    (before, after): (&[Function], &[Function]),
+) -> Vec<Option<usize>> {
+    let (before, after) = (holders(before), holders(after));
+    let by_argument = |call: &Function| {
+        let shared = arguments(call).filter_map(|argument| {
+            only(before.get(argument))?;
+            only(after.get(argument))
         });
-        successor.map(|call| Named::from(*call))
-    }
+        let names: BTreeSet<_> = shared.collect();
+        // A test that is no call can have the name of one.
+        let is_one = |place: &usize| is_call(new[*place]) && names.contains(&*new[*place].name);
+        (0..new.len()).filter(is_one).collect()
+    };
+    // What is no call has no words that could be alike.
+    let names = new
+        .iter()
+        .map(|one| if is_call(one) { &*one.name } else { "" });
+    let lexicon = Lexicon::of(names, ALIKE);
+    let by_words = |call: &Function| {
+        if is_call(call) {
+            lexicon.alike(&call.name)
+        } else {
+            Vec::new()
+        }
+    };
+    let candidates = gone.iter().map(|call| Candidates {
+        by_argument: by_argument(call),
+        by_words: by_words(call),
+    });
+    let candidates: Vec<_> = candidates.collect();
+    let wishes = |round: &Round, asker: usize| {
+        let Candidates {
+            by_argument,
+            by_words,
+        } = &candidates[asker];
+        let more = by_words.iter().filter(|_| *round == Round::All);
+        by_argument.iter().chain(more).copied().collect()
+    };
+    let became = matched(gone.len(), &[Round::OnlyByAnArgument, Round::All], wishes);
+    (0..gone.len())
+        .map(|place| became.get(&place).copied())
+        .collect()
+}
+
+fn is_call(function: &Function) -> bool {
+    !function.words.is_empty()
 }
 
 /// The words behind the helper's name.

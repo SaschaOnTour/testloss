@@ -13,7 +13,7 @@ use crate::adapters::git::GitRepository;
 use crate::adapters::python_source::PythonReader;
 use crate::adapters::report::{json, text};
 use crate::adapters::rust_source::{RustReader, Vocabulary};
-use crate::adapters::settings::{Settings, SettingsError};
+use crate::adapters::settings::{Both, Settings, SettingsError};
 use crate::adapters::shell_source::ShellReader;
 use crate::adapters::side_by_side::SideBySide;
 use crate::app::check::{Check, CheckError};
@@ -113,6 +113,20 @@ fn check(arguments: &Arguments) -> Result<Report, Failure> {
     compared(&repository, &reading, &settings, &in_use, &arguments.base)
 }
 
+/// The configuration that stood in `revision`, if there was one.
+fn older(
+    repository: &dyn Repository,
+    in_use: &InUse,
+    revision: &str,
+) -> Result<Option<Settings>, Failure> {
+    let Some(path) = &in_use.path else {
+        return Ok(None);
+    };
+    let content = repository.file(revision, path)?;
+    let older = content.map(|content| Settings::of_revision(revision, path, content));
+    Ok(older.transpose()?)
+}
+
 /// Compares `revision` with the working tree, in every language.
 fn compared(
     repository: &dyn Repository,
@@ -121,18 +135,23 @@ fn compared(
     in_use: &InUse,
     revision: &str,
 ) -> Result<Report, Failure> {
+    let older = older(repository, in_use, revision)?;
+    let settings = Both {
+        now: settings,
+        before: older.as_ref().unwrap_or(settings),
+    };
     let rust = RustReader {
         vocabulary: Vocabulary {
-            test_attributes: settings.test_attributes.clone(),
-            assertions: settings.assertions.clone(),
+            test_attributes: settings.test_attributes(),
+            assertions: settings.assertions(),
         },
     };
     let python = PythonReader {
-        assertions: settings.assertions.clone(),
+        assertions: settings.assertions(),
     };
     let shell = ShellReader {
-        assertions: settings.assertions.clone(),
-        names: settings,
+        assertions: settings.assertions(),
+        names: &settings,
     };
     let check = Check {
         repository,
@@ -143,7 +162,7 @@ fn compared(
             (Language::Shell, &shell),
         ],
         run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
-        rules: settings,
+        rules: &settings,
         in_use,
     };
     Ok(check.run(revision)?)

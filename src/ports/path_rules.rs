@@ -16,6 +16,19 @@ pub(crate) enum Unused {
     },
 }
 
+/// What a change of the configuration takes out of it. It is compared all the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Loosened {
+    /// An attribute or an assertion that only the older configuration names.
+    Name(String),
+    /// A pattern that only the older one has, and how many files are compared for it alone.
+    Pattern { pattern: String, files: usize },
+    /// A helper that only the older one names, and in how many files it is called.
+    Helper { name: String, files: usize },
+    /// A pattern that excludes files which the older one did not, and how many.
+    Excluded { pattern: String, files: usize },
+}
+
 /// Says of each path what its file is.
 pub(crate) trait PathRules: Send + Sync {
     /// The language of a file whose functions are compared.
@@ -23,6 +36,10 @@ pub(crate) trait PathRules: Send + Sync {
 
     /// A file that is not to be read at all.
     fn is_excluded(&self, path: &str) -> bool;
+
+    /// A file that is not to be read if the older revision does not have it. Otherwise it may have lost
+    /// something since.
+    fn is_newly_excluded(&self, path: &str) -> bool;
 
     /// A snapshot a test compares with.
     fn is_snapshot(&self, path: &str) -> bool;
@@ -32,6 +49,10 @@ pub(crate) trait PathRules: Send + Sync {
 
     /// What the configuration names in vain, given all paths and all calls of helpers in both trees.
     fn unused(&self, paths: &[String], calls: &[Call]) -> Vec<Unused>;
+
+    /// Where the configuration takes in less than that of the older revision, given the files of that one
+    /// which are compared, and all calls of helpers in both trees.
+    fn loosened(&self, paths: &[&str], calls: &[Call]) -> Vec<Loosened>;
 }
 
 /// Knows the helpers whose calls are tests.
