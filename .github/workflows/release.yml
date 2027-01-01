@@ -16,10 +16,15 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
     outputs:
       is_new: ${{ steps.compare.outputs.is_new }}
       version: ${{ steps.compare.outputs.version }}
       base: ${{ steps.compare.outputs.base }}
+      is_known: ${{ steps.known.outputs.is_known }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,17 +40,26 @@ jobs:
           # What was lost since the last release, and for the first one since the first commit.
           base=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
           { echo "is_new=true"; echo "version=$version"; echo "base=$base"; } >>"$GITHUB_OUTPUT"
+      - id: known
+        run: echo "is_known=$(scripts/known-good.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
 
+  # What the pull request has checked for these very files is not checked again, but for what was lost since
+  # the last release.
   check:
     needs: version
     if: needs.version.outputs.is_new == 'true'
     uses: ./.github/workflows/check.yml
     with:
       base: ${{ needs.version.outputs.base }}
+      is_known: ${{ needs.version.outputs.is_known == 'true' }}
 
   publish:
     name: Publish
     needs: [version, check]
+    # Said in full, since a job that was left out above would leave this one out too.
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -57,6 +71,7 @@ jobs:
   tag:
     name: Tag and GitHub release
     needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

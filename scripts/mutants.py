@@ -7,6 +7,10 @@
 
 Then it judges those of the domain once more by the contracts alone, on every small input. A mutant
 that only a test notices is one that the program would not notice in use.
+
+  scripts/mutants.py             both
+  scripts/mutants.py 1/2         the first half of the mutants, by all tests
+  scripts/mutants.py contracts   those of the domain, by the contracts alone
 """
 import glob
 import json
@@ -80,7 +84,7 @@ def environment():
     # A mutant that only a random test catches would survive the next run, so those tests get no case.
     # All mutants are in one build, so what a little optimising costs is soon won back: the tests over
     # every small input take a sixth of the time. The checks of overflow stay on.
-    return {**kept, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0", "PROPTEST_CASES": "0",
+    return {**kept, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0", "PROPTEST_CASES": "0", "INSTA_UPDATE": "no",
             "CARGO_PROFILE_DEV_OPT_LEVEL": "1", "CARGO_PROFILE_TEST_OPT_LEVEL": "1",
             runner: f"bash {os.path.abspath('scripts/limited-test.sh')}"}
 
@@ -122,12 +126,20 @@ def run(arguments):
     return done.returncode, rows, killed_by_the_kernel() - before, done.stdout
 
 
+def stages(part):
+    """What turtles is told and who judges the result: for one part, or for all without one."""
+    by_tests = (["--test-workspace"], judged)
+    by_contracts = (of_the_domain(), lambda *result: noticed(*result, BY_CONTRACTS))
+    if part is None:
+        return [by_tests, by_contracts]
+    return [by_contracts] if part == "contracts" else [([*by_tests[0], "--shard", part], judged)]
+
+
 def main():
+    # turtles builds without the network, and where a part runs alone nobody has loaded anything yet.
+    subprocess.run(["cargo", "fetch", "--locked"], check=True)
     red = 0
-    for arguments, judge in (
-        (["--test-workspace"], judged),
-        (of_the_domain(), lambda *result: noticed(*result, BY_CONTRACTS)),
-    ):
+    for arguments, judge in stages(*sys.argv[1:] or [None]):
         *result, printed = run(arguments)
         status, words = judge(*result)
         print("\n".join(words))
