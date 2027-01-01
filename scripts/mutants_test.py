@@ -82,6 +82,20 @@ class KilledByTheKernel(unittest.TestCase):
         self.assertGreaterEqual(mutants.killed_by_the_kernel(), 0)
 
 
+class Parts(unittest.TestCase):
+    def test_without_a_part_all_tests_judge_and_then_the_contracts_alone(self):
+        (every, by_tests), (domain, by_contracts) = mutants.stages(None)
+        self.assertEqual((every, by_tests), (["--test-workspace"], mutants.judged))
+        self.assertEqual(domain, mutants.of_the_domain())
+        self.assertEqual(by_contracts(2, [row("survived")], 0)[0], 1)
+
+    def test_the_parts_together_are_the_whole(self):
+        shards = [mutants.stages(f"{one}/2") for one in (1, 2)]
+        self.assertEqual([arguments for [(arguments, _)] in shards],
+                         [["--test-workspace", "--shard", "1/2"], ["--test-workspace", "--shard", "2/2"]])
+        self.assertEqual([arguments for arguments, _ in mutants.stages("contracts")], [mutants.of_the_domain()])
+
+
 class Environment(unittest.TestCase):
     def test_no_mutant_is_caught_by_chance(self):
         self.assertEqual(mutants.environment()["PROPTEST_CASES"], "0")
