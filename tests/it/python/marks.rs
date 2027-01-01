@@ -78,6 +78,19 @@ fn the_strongest_mark_counts_and_only_for_what_it_stands_at() {
 }
 
 #[test]
+fn the_mark_of_a_class_ends_with_it() {
+    let source = |mark: &str| {
+        let class = format!("class TestT:\n        {mark}\n        def test_a(self): pass\n");
+        format!("if x:\n    {class}\n    def test_b(): pass\n\ndef test_c(): pass\n")
+    };
+    let (plain, marked) = (source("x = 1"), source("pytestmark = mark.skip"));
+    assert_eq!(
+        changed(&[("test_a.py", &plain)], &[("test_a.py", &marked)]),
+        ["test_ignored test_a test_a.py:4 new"]
+    );
+}
+
+#[test]
 fn a_mark_can_switch_off_a_whole_class_or_file() {
     let marked = |file: &str, class: &str| {
         format!("{file}\nclass TestT:\n    {class}\n    def test_a(self): pass\n")
@@ -96,6 +109,8 @@ fn a_mark_can_switch_off_a_whole_class_or_file() {
         off
     );
     assert_eq!(after("x = 1", "pytestmark = (mark.xfail,)"), off);
+    assert_eq!(after("pytestmark = x = pytest.mark.skip", "x = 1"), off);
+    assert_eq!(after("x = pytestmark = pytest.mark.skip", "x = 1"), off);
     assert_eq!(
         after("pytestmark = pytest.mark.slow", "x = mark.skip"),
         NONE

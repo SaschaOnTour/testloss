@@ -30,20 +30,23 @@ prop_compose! {
                 any::<bool>(),
                 prop::collection::vec(any::<bool>(), 1..4),
                 1..4_usize,
+                prop::bool::weighted(0.2),
+                any::<bool>(),
             ),
             0..7,
         )
     ) -> Vec<Test> {
         let numbered = drawn.into_iter().enumerate();
-        numbered.map(|(index, (name, file, should_panic, assertions, cases))| Test {
+        numbered.map(|(index, (name, file, should_panic, assertions, cases, is_ignored, is_moved_too))| Test {
             id: first_id + index,
             name: format!("{prefix}_{name}"),
             file,
             should_panic,
-            stopped: Stopped::No,
+            stopped: if is_ignored { Stopped::ByMark } else { Stopped::No },
             has_attribute: true,
             assertions,
             cases,
+            is_moved_too,
         }).collect()
     }
 }

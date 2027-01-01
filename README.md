@@ -73,8 +73,9 @@ $ testloss --base "$(git merge-base main HEAD)"
 | 2 | an error: there is no report, and the message names the file or the revision |
 
 A file that cannot be parsed is an error in either tree. It is never left out in silence. In shell
-that includes one form that is valid: the patterns of a `case` within `$(…)` have to be written as
-`(a)` and not as `a)`.
+that includes two forms that are valid: a `select`, and a `case` within `$(…)` whose patterns are
+written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`, but not in
+quotes beside such a `case`, where nothing certain can be said.
 
 ## What it finds
 
@@ -89,10 +90,12 @@ that includes one form that is valid: the patterns of a `case` within `$(…)` h
 | weaker assertions | as many as before, but fewer that say what a value is: `assert_eq!` became `assert!` |
 | fewer cases | Rust: rows taken out of a table in a test, or `#[case]` above it |
 | snapshot deleted, changed | `*.snap`, without the header that `insta` writes |
-| test data deleted, lost lines | the files that the configuration names |
+| test data deleted, lost lines | the files that the configuration names, in any encoding; of a binary file only that it is gone |
 
 A test that has another name but the same body, or that holds every assertion of the old one, is
 listed as renamed and is no finding. A test file that is split into several is no finding either.
+What is said of a function that is no test but asserts has `(helper)` behind its name; in JSON each
+finding and each rename has a `role`.
 
 Where the cause is not at the test itself, the report names it:
 
@@ -102,9 +105,11 @@ tests/it/orders.rs:12
   because: no `mod` takes this file into a crate
 ```
 
-An assertion that is never reached stands behind a `return` that always comes, or under `if false`.
-One that compares constants is `assert!(true)` or `assert_eq!(1, 1)`. `assert!(false)` counts, since
-it checks that nothing gets there.
+An assertion is never reached if no run can get to it: under `if false`, in the `else` of `if true`,
+or behind a `return` that always comes, also when both branches of an `if` have one. Such a condition
+is made of `true`, `false`, not, and, or; what the run decides is no finding, and neither is a
+`return` in a loop or a `match`. An assertion that compares constants is `assert!(true)` or
+`assert_eq!(1, 1)`. `assert!(false)` counts, since it checks that nothing gets there.
 
 ### Rust
 
@@ -119,7 +124,8 @@ One of which no row is left is not reported, since it cannot be told what became
 A test does not run if a `cfg` at it, its module or its file never holds in a test run, and only
 sometimes if that depends on the build, as `cfg(unix)` and `cfg(feature = "…")` do. It does not run
 either if no `mod`, `#[path]` or `include!` takes its file into a crate, or if `Cargo.toml` sets
-`test = false` for the target or `autotests = false`. A file with no package above it is not judged.
+`test = false` for the target or `autotests = false`, or names another file for it. With
+`required-features` it runs only sometimes. A file with no package above it is not judged.
 
 ### Python
 
@@ -127,10 +133,17 @@ The files are `test_*.py` and `*_test.py`. A test is a function or method whose 
 `test`. An assertion is an `assert` statement, a call of a name that begins with `assert`, or
 `raises`, `warns` and `deprecated_call` of `pytest`.
 
-A decorator of `unittest` or `pytest` switches a test off, and so does one on its class, or
-`pytestmark` in its class or file. So do `__test__ = False`, a `skip` or `importorskip` outside any
-function, `collect_ignore` in a `conftest.py`, a later definition of the same name, and a class
-without a base whose name does not begin with `Test`.
+A decorator of `unittest` or `pytest` switches a test off, also under another name that an import or
+a variable of the file gives it, and so does one on its class, or `pytestmark` in its class or file.
+So do `__test__ = False`, a `skip` or `importorskip` outside any function, `collect_ignore` and
+`collect_ignore_glob` in a `conftest.py`, a later definition of the same name, and a class without a
+base whose name does not begin with `Test`. A test also gives itself up with `pytest.skip(…)`,
+`pytest.xfail(…)`, `self.skipTest(…)` or `raise SkipTest` that stands under no condition. What a name
+means is decided by the scope it stands in, so a method or a parameter `skip` is not the one of
+`pytest`.
+
+`__test__ = False` at a class is no loss if another class of the file has it as a base and says
+`__test__ = True`.
 
 ### Shell
 
@@ -146,9 +159,17 @@ scripts/hook-tests.sh:412 (in main)
   perhaps changed into: expect block "a file outside the project" (scripts/hook-tests.sh:415)
 ```
 
-What stands behind an `exit` outside any function does not run, and neither does a `test_` function
-that is only called there. A script that writes a file and has a shell run it may run parts of
+What stands behind an `exit` or `exec` outside any function does not run, nor what `true` and `false`
+keep out, as in `false && …`. A script that writes a file and has a shell run it may run parts of
 itself in that way, so its `exit` is not taken for the end.
+
+A `test_` function runs no more if the script called it before, be it through other functions, and
+nothing that runs calls it now. The same holds for a case in a function. A name is a call wherever a
+command that is reached has it: among the arguments, in a list, or within `$(…)`, but not in what
+`echo` and `printf` only say. These may run though nothing names them:
+
+- what the script looks for, as with `declare -F`, `grep '^test_'`, `"test_$i"` or `test_*`
+- every function of a script that reads another one, as `. shunit2` does, and runs no test itself
 
 ## Configuration
 
@@ -192,12 +213,19 @@ configuration itself.
   bats, when the test itself remains.
 - **A test left early under a condition:** a `return` or `skipTest(…)` under an `if`, a
   `std::process::exit`, or a `skip` in a parameter of `pytest`.
+- **Tests that a setup leaves out:** a `skip` in `setUp`, in a fixture or in the `setup` of bats, and
+  marks that come from another file.
+- **An assertion under a condition of the build,** such as `#[cfg(unix)]` on the statement. On the
+  test itself it is reported.
 - **A rewritten expectation** in an inline snapshot of `insta`. It is another expected value.
 - **Tests a build or a call leaves out** in other ways: `harness = false`, `members` and `exclude` of
   a workspace, modules made by a macro, and the options of `pytest` in `pytest.ini` or
-  `pyproject.toml`, such as `python_classes`, `testpaths`, `--ignore` and `--deselect`. The tests in `examples` and
-  `benches` are taken to run, though a plain `cargo test` leaves them out.
+  `pyproject.toml`, such as `python_classes`, `testpaths`, `--ignore` and `--deselect`. The tests in
+  `examples` and `benches` are taken to run, though a plain `cargo test` leaves them out.
 - **A comparison of constants in shell.**
+- **A call taken out of a shell script** if the name still stands in another command, such as a usage
+  text in a function, or a pattern that fits it, or if the script runs no test itself any more and reads another one, which may
+  do it.
 - **Tests that are generated:** functions a macro puts together, and shell cases made in a loop.
 - **Shell cases of a helper nobody configured,** and calls within `$(…)`.
 - **Doc tests.**
@@ -206,14 +234,26 @@ A rename is recognised by the assertions. Where a vanished test held only a comm
 `assert!(result.is_ok())`, an unrelated new test can hold it too and is then listed as the renamed
 one. The list of the renames is short, and worth a look for that reason.
 
+## What it may report though nothing is lost
+
+- **A Python class with `__test__ = False` whose tests a class in another file takes up.** A file is
+  read by itself, so the base class seems to be switched off.
+- **A skip within a `with` that catches it,** if what stands there is a function of the project.
+  `raises`, `assertRaises`, `suppress` and `subTest` are known.
+- **A shell script that leaves its calls to others,** such as one that became a library of another
+  script, or that a runner such as `bash_unit` reads from now on. All that can be seen is that
+  nothing in it calls the tests any more.
+- **Two tests of one name that changed places** and were changed on the way. The place goes before
+  the assertions, or a test could make up for what another one in its place has lost.
+
 ## How sure is it
 
 Every loss in the table above is a test of its own, and random changes to random tests in each
 language are compared with what was really done to them. It was run over 425 finished changes of two
 repositories, one of which holds tests in all three languages. A second count of the names of the
 tests, made by other means, found no lost test that was missed and none that was reported without
-cause. Half of the changes took less than 0.6 seconds, and the slowest took about 2. [docs/invariants.md](docs/invariants.md) says what must always hold
-and what sees to it.
+cause. [docs/evaluation.md](docs/evaluation.md) has the numbers and says what they do not show, and
+[docs/invariants.md](docs/invariants.md) what must always hold and what sees to it.
 
 ## License
 

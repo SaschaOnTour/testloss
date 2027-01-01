@@ -1,9 +1,12 @@
 //! Finds the functions in Python source, with the parser of Ruff.
 
+mod aliases;
+mod bound;
 mod conftest;
 mod flow;
 mod marks;
 mod parse;
+mod pattern;
 mod text;
 mod vocabulary;
 mod walk;

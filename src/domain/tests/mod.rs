@@ -1,6 +1,10 @@
 //! The comparison without any language, and the contracts themselves.
 
+mod choice;
 mod contracts;
+mod matching;
+mod pairing;
+mod renames;
 mod small_inputs;
 
 use super::compare::compare;
@@ -123,7 +127,7 @@ fn a_function_can_lose_everything_at_once() {
 
 #[test]
 fn a_multiset_gives_each_thing_as_often_as_it_holds_it() {
-    let mut set: Multiset = ["a", "b", "a"].into_iter().collect();
+    let mut set: Multiset<_> = ["a", "b", "a"].into_iter().collect();
     let taken = ["a", "a", "a", "c"].map(|item| set.remove(item));
     assert_eq!(taken, [true, true, false, false]);
     assert_eq!(set.len(), 1);
@@ -143,6 +147,7 @@ fn the_contracts_can_tell_right_from_wrong() {
         kind: Kind::FewerAssertions,
         revision: Revision::New,
         language: None,
+        role: None,
         name: None,
         count: Some(Count {
             unit: Unit::Assertions,

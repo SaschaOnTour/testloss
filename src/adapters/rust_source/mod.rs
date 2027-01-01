@@ -5,6 +5,8 @@
 //! The tree is only built to tell whether the file is Rust at all.
 
 mod attributes;
+mod branches;
+mod calls;
 mod cfg;
 mod files;
 mod flow;
@@ -47,10 +49,7 @@ impl RunRules for RustReader {
     fn left_out(&self, sources: &[Source], manifests: &[&File]) -> Result<ByFile, Vec<Unreadable>> {
         let packages = all_or_unreadable(manifests.iter().map(|file| Package::read(file)))?;
         let packages: Vec<_> = packages.into_iter().flatten().collect();
-        let root = |source: &Source| match Package::owner(&packages, &source.file) {
-            Some(package) => package.root(&source.file),
-            None => Some(LeftOut::default()),
-        };
+        let root = |source: &Source| Package::root(&packages, &source.file);
         let roots = sources
             .iter()
             .filter_map(|source| Some((source.file.clone(), root(source)?)));

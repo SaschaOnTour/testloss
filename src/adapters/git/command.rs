@@ -34,6 +34,15 @@ impl Git {
         checked(args, output)
     }
 
+    /// What the command prints, if it has nothing to complain of. Git only warns of a folder it cannot
+    /// look into and leaves out what stands there.
+    pub(super) fn full_output(&self, args: &[&str]) -> Result<Vec<u8>, RepositoryError> {
+        let output = self.command(args).stdin(Stdio::null()).output();
+        let complaint = output.as_ref().ok().and_then(complaint);
+        let output = checked(args, output)?;
+        complaint.map_or(Ok(output), |said| Err(failed(args, &said)))
+    }
+
     /// What the command prints when it is given `input`.
     pub(super) fn answer(&self, args: &[&str], input: &str) -> Result<Vec<u8>, RepositoryError> {
         let output = self.command(args).spawn().and_then(|mut child| {
@@ -68,6 +77,14 @@ impl Git {
             .stderr(Stdio::piped());
         command
     }
+}
+
+/// The first line git warns with. Other lines are no complaint, such as those of `GIT_TRACE`.
+fn complaint(output: &Output) -> Option<String> {
+    let said = String::from_utf8_lossy(&output.stderr);
+    let mut lines = said.lines();
+    let complaint = lines.find(|line| line.starts_with("warning: ") || line.starts_with("error: "));
+    complaint.map(str::to_owned)
 }
 
 fn checked(args: &[&str], output: std::io::Result<Output>) -> Result<Vec<u8>, RepositoryError> {

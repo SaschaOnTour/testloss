@@ -1,14 +1,13 @@
 //! Which files `cargo test` begins at, as `Cargo.toml` and cargo's own rules say it.
 
-use std::collections::BTreeMap;
 use std::iter::once;
 
 use serde::Deserialize;
 
+use super::files::resolved;
 use super::parse::{behind, text};
 use crate::domain::files::File;
-use crate::domain::function::LeftOut;
-
+use crate::domain::function::{Ignored, LeftOut};
 use crate::ports::source_reader::Unreadable;
 
 pub(super) const NAME: &str = "Cargo.toml";
@@ -18,24 +17,52 @@ pub(super) const NAME: &str = "Cargo.toml";
 #[serde(default)]
 struct Entries {
     package: Option<About>,
-    lib: Option<Target>,
-    bin: Vec<Target>,
-    test: Vec<Target>,
-    example: Vec<Target>,
-    bench: Vec<Target>,
+    lib: Option<Entry>,
+    bin: Vec<Entry>,
+    test: Vec<Entry>,
+    example: Vec<Entry>,
+    bench: Vec<Entry>,
 }
 
 #[derive(Debug, Deserialize)]
 struct About {
     name: String,
+    autolib: Option<bool>,
+    autobins: Option<bool>,
     autotests: Option<bool>,
+    autoexamples: Option<bool>,
+    autobenches: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Target {
+struct Entry {
     name: Option<String>,
     path: Option<String>,
     test: Option<bool>,
+    #[serde(default, rename = "required-features")]
+    required_features: Vec<String>,
+}
+
+/// What a crate is built as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Library,
+    Program,
+    Test,
+    Example,
+    Bench,
+}
+
+/// A crate that the manifest names.
+#[derive(Debug)]
+struct Target {
+    kind: Kind,
+    name: String,
+    /// Where its file may stand, seen from the top of the repository.
+    places: Vec<String>,
+    /// Whether the manifest says so itself.
+    has_path: bool,
+    left_out: LeftOut,
 }
 
 /// A package and its folder.
@@ -44,109 +71,173 @@ pub(super) struct Package {
     file: String,
     /// With its slash, and empty at the top of the repository.
     folder: String,
-    finds_tests: bool,
-    /// The files that the manifest names, and whether their tests run.
-    targets: BTreeMap<String, bool>,
+    about: About,
+    targets: Vec<Target>,
 }
 
 impl Package {
     /// The package the file describes, if it is not only that of a workspace.
     pub(super) fn read(file: &File) -> Result<Option<Self>, Unreadable> {
-        let entries: Entries = toml::from_str(text(file)?).map_err(|e| {
+        let mut entries: Entries = toml::from_str(text(file)?).map_err(|e| {
             let start = e.span().unwrap_or_default().start;
             behind(file, start, e.message())
         })?;
-        let targets = targets(&entries);
-        Ok(entries.package.map(|about| Self {
+        let folder = file.path.strip_suffix(NAME).unwrap_or_default();
+        Ok(entries.package.take().map(|about| Self {
             file: file.path.clone(),
-            folder: file.path.strip_suffix(NAME).unwrap_or_default().to_owned(),
-            finds_tests: about.autotests.unwrap_or(true),
-            targets,
+            folder: folder.to_owned(),
+            targets: targets(entries, folder, &about.name),
+            about,
         }))
     }
 
-    /// The path of a file of this package, seen from its folder. The nearest package owns a file.
-    pub(super) fn owner<'p>(packages: &'p [Self], path: &str) -> Option<&'p Self> {
+    /// Whether a crate begins at the file, and if so, whether its tests are left out. Any package may
+    /// name the file, and otherwise the nearest one owns it. One crate that runs is enough.
+    pub(super) fn root(packages: &[Self], path: &str) -> Option<LeftOut> {
         let around = packages.iter().filter(|p| path.starts_with(&p.folder));
-        around.max_by_key(|package| package.folder.len())
+        let Some(owner) = around.max_by_key(|package| package.folder.len()) else {
+            return Some(LeftOut::default());
+        };
+        let named = packages.iter().filter_map(|package| package.named(path));
+        let roots = named.chain(owner.usual(path));
+        roots.min_by_key(|left_out| left_out.ignored)
     }
 
-    /// Whether a crate begins at the file, and if so, whether its tests are left out.
-    pub(super) fn root(&self, path: &str) -> Option<LeftOut> {
-        let path = path.strip_prefix(&self.folder)?;
-        let is_run = self.targets.get(path).copied();
-        let is_found = |folder| folder != TESTS || self.finds_tests;
-        match (is_run, usual_root(path).map(is_found)) {
-            (Some(true), _) | (None, Some(true)) => Some(LeftOut::default()),
-            (Some(false), _) => Some(self.says("test = false for this target")),
-            (None, Some(false)) => Some(self.says("autotests = false and does not name this file")),
-            (None, None) => None,
+    /// The same for a file that the manifest names.
+    fn named(&self, path: &str) -> Option<LeftOut> {
+        let at_file = |target: &&Target| target.places.iter().any(|place| place == path);
+        let targets = self.targets.iter().filter(at_file);
+        let left_out = targets.map(|target| target.left_out.clone());
+        let best = left_out.min_by_key(|left_out| left_out.ignored)?;
+        Some(LeftOut {
+            because: format!("{} {}", self.file, best.because),
+            ..best
+        })
+    }
+
+    /// The same for a file that cargo looks for by itself, unless the manifest names it.
+    fn usual(&self, path: &str) -> Option<LeftOut> {
+        let within = path.strip_prefix(&self.folder)?;
+        let (kind, name) = usual_crate(within, &self.about.name)?;
+        let (is_found, key) = self.about.finds(kind);
+        let is_same = |target: &Target| target.kind == kind && target.name == name;
+        let is_elsewhere = |target: &Target| target.has_path && is_same(target);
+        if self.named(path).is_some() {
+            None
+        } else if !is_found {
+            Some(self.says(&format!("sets {key} = false and does not name this file")))
+        } else if self.targets.iter().any(is_elsewhere) {
+            Some(self.says("names another file for this target"))
+        } else {
+            Some(LeftOut::default())
         }
     }
 
     fn says(&self, what: &str) -> LeftOut {
-        LeftOut::always(format!("{} sets {what}", self.file))
+        LeftOut::always(format!("{} {what}", self.file))
     }
 }
 
-const TESTS: &str = "tests";
-
-/// The folder of the package in which cargo itself looks for this file, if it does.
-fn usual_root(path: &str) -> Option<&str> {
-    let (folder, rest) = path.split_once('/')?;
-    let is_crate = |rest: &str| match rest.split_once('/') {
-        Some((_, name)) => name == "main.rs",
-        None => true,
-    };
-    let is_root = match (folder, rest.strip_prefix("bin/")) {
-        ("src", Some(program)) => is_crate(program),
-        ("src", None) => matches!(rest, "lib.rs" | "main.rs"),
-        (TESTS | "examples" | "benches", _) => is_crate(rest),
-        _ => false,
-    };
-    is_root.then_some(folder)
+impl About {
+    /// Whether cargo looks for crates of this kind by itself, and the key that says so.
+    fn finds(&self, kind: Kind) -> (bool, &'static str) {
+        let (found, key) = match kind {
+            Kind::Library => (self.autolib, "autolib"),
+            Kind::Program => (self.autobins, "autobins"),
+            Kind::Test => (self.autotests, "autotests"),
+            Kind::Example => (self.autoexamples, "autoexamples"),
+            Kind::Bench => (self.autobenches, "autobenches"),
+        };
+        (found.unwrap_or(true), key)
+    }
 }
 
-fn targets(entries: &Entries) -> BTreeMap<String, bool> {
-    let package = entries.package.as_ref().map(|about| about.name.as_str());
-    let named = |targets: &[Target], folder: &str| -> Vec<_> {
-        let targets = targets.iter();
-        targets
-            .flat_map(|target| {
-                let paths = paths(target, folder, package);
-                paths.into_iter().map(|path| (path, target.is_run()))
-            })
-            .collect()
-    };
-    let library = entries.lib.iter().map(|target| {
-        let path = target.path.as_deref().unwrap_or("src/lib.rs");
-        (path.to_owned(), target.is_run())
+/// The folders in which cargo looks for one crate in each file and each folder.
+const FOLDERS: [(&str, Kind); 4] = [
+    ("src/bin/", Kind::Program),
+    ("tests/", Kind::Test),
+    ("examples/", Kind::Example),
+    ("benches/", Kind::Bench),
+];
+
+/// The kind and the name of the crate that cargo itself finds in the file, if it does.
+fn usual_crate<'a>(path: &'a str, package: &'a str) -> Option<(Kind, &'a str)> {
+    match path {
+        "src/lib.rs" => Some((Kind::Library, "")),
+        "src/main.rs" => Some((Kind::Program, package)),
+        _ => FOLDERS.iter().find_map(|(folder, kind)| {
+            let file = path.strip_prefix(folder)?;
+            let name = file
+                .strip_suffix("/main.rs")
+                .or_else(|| file.strip_suffix(".rs"));
+            let name = name.filter(|name| !name.contains('/'))?;
+            Some((*kind, name))
+        }),
+    }
+}
+
+/// The crates that the manifest of the package in `folder` names.
+fn targets(entries: Entries, folder: &str, package: &str) -> Vec<Target> {
+    let library = entries.lib.into_iter().map(|entry| Entry {
+        // Its name is that of the crate and says nothing about the file.
+        name: None,
+        ..entry
     });
-    library
-        .chain(named(&entries.bin, "src/bin"))
-        .chain(named(&entries.test, TESTS))
-        .chain(named(&entries.example, "examples"))
-        .chain(named(&entries.bench, "benches"))
-        .collect()
+    let library = library.map(|entry| (Kind::Library, entry));
+    let entries = library
+        .chain(entries.bin.into_iter().map(|entry| (Kind::Program, entry)))
+        .chain(entries.test.into_iter().map(|entry| (Kind::Test, entry)))
+        .chain(
+            entries
+                .example
+                .into_iter()
+                .map(|entry| (Kind::Example, entry)),
+        )
+        .chain(entries.bench.into_iter().map(|entry| (Kind::Bench, entry)));
+    let targets = entries.map(|(kind, entry)| target(kind, entry, folder, package));
+    targets.collect()
 }
 
-impl Target {
-    fn is_run(&self) -> bool {
-        self.test.unwrap_or(true)
+fn target(kind: Kind, entry: Entry, folder: &str, package: &str) -> Target {
+    let left_out = left_out(&entry);
+    let name = entry.name.unwrap_or_default();
+    let places = match &entry.path {
+        Some(path) => vec![path.clone()],
+        None => usual_places(kind, &name, package),
+    };
+    let places = places.iter().map(|place| format!("{folder}{place}"));
+    Target {
+        kind,
+        places: places.map(|place| resolved(&place)).collect(),
+        has_path: entry.path.is_some(),
+        left_out,
+        name,
     }
 }
 
-/// Where the file of the target may stand.
-fn paths(target: &Target, folder: &str, package: Option<&str>) -> Vec<String> {
-    let name = target.name.as_deref().unwrap_or_default();
-    let is_main = folder == "src/bin" && package == Some(name);
-    match &target.path {
-        Some(path) => vec![path.clone()],
-        None if is_main => vec!["src/main.rs".to_owned()],
-        None => {
-            let base = format!("{folder}/{name}");
-            let file = once(format!("{base}.rs"));
-            file.chain(once(format!("{base}/main.rs"))).collect()
+/// How far the manifest leaves the tests of a crate out.
+fn left_out(entry: &Entry) -> LeftOut {
+    if entry.test == Some(false) {
+        LeftOut::always("sets test = false for this target")
+    } else if entry.required_features.is_empty() {
+        LeftOut::default()
+    } else {
+        LeftOut {
+            ignored: Ignored::Sometimes,
+            because: "sets required-features for this target".to_owned(),
+        }
+    }
+}
+
+/// Where the file of a crate stands if the manifest does not say it.
+fn usual_places(kind: Kind, name: &str, package: &str) -> Vec<String> {
+    let folder = FOLDERS.iter().find(|(_, of)| *of == kind);
+    match folder {
+        None => vec!["src/lib.rs".to_owned()],
+        Some(_) if kind == Kind::Program && name == package => vec!["src/main.rs".to_owned()],
+        Some((folder, _)) => {
+            let place = |ending: &str| format!("{folder}{name}{ending}");
+            once(place(".rs")).chain(once(place("/main.rs"))).collect()
         }
     }
 }

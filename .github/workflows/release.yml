@@ -1,10 +1,8 @@
-# A push to main that changes the version publishes it. The first version, which changes nothing,
-# is published by starting this workflow by hand.
+# Publishes the version that `Cargo.toml` names. Only the owner starts it, and only by hand: that is
+# the approval. Nothing is published by a push.
 name: Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +13,6 @@ jobs:
     name: Version
     runs-on: ubuntu-latest
     outputs:
-      is_new: ${{ steps.compare.outputs.is_new }}
       version: ${{ steps.compare.outputs.version }}
       base: ${{ steps.compare.outputs.base }}
     steps:
@@ -23,28 +20,25 @@ jobs:
         with:
           fetch-depth: 0
       - id: compare
-        env:
-          BEFORE: ${{ github.event.before }}
-          BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          version_at() { git show "$1:Cargo.toml" 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1; }
-          version=$(version_at HEAD)
-          # A first push has no commit before it, and a run by hand names none.
-          before=$(git rev-parse --verify --quiet "$BEFORE^{commit}" || git rev-parse HEAD)
-          is_new=$BY_HAND
-          if [[ $(version_at "$before") != "$version" ]]; then is_new=true; fi
-          if [[ -n $(git tag --list "v$version") ]]; then is_new=false; fi
-          { echo "version=$version"; echo "is_new=$is_new"; echo "base=$before"; } >>"$GITHUB_OUTPUT"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [[ -n $(git tag --list "v$version") ]]; then
+            echo "::error::version $version is published already"
+            exit 1
+          fi
+          # What was lost since the last release. Before the first one there is nothing to lose.
+          base=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || git rev-parse HEAD)
+          { echo "version=$version"; echo "base=$base"; } >>"$GITHUB_OUTPUT"
 
   check:
     needs: version
-    if: needs.version.outputs.is_new == 'true'
     uses: ./.github/workflows/check.yml
     with:
       base: ${{ needs.version.outputs.base }}
 
   publish:
     name: Publish
+    if: github.ref == 'refs/heads/main'
     needs: [version, check]
     runs-on: ubuntu-latest
     permissions:

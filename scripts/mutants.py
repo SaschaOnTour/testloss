@@ -20,7 +20,7 @@ REMEMBERED = ".turtles"
 GOOD = ("caught", "timeout")
 # How many of a hundred mutants of the domain the contracts alone have to notice. It only ever rises:
 # to lower it is to make the contracts weaker, and needs the owner's word.
-BY_CONTRACTS = 61.6
+BY_CONTRACTS = 70.1
 ENDS_WITH_A_RESULT = (0, 2)
 ARGUMENTS = [
     "turtles", "run", "--config", ".cargo/turtles.toml", "--timeout-as-caught",
@@ -61,7 +61,10 @@ def environment():
     # turtles builds each mutant in, and some of them only warn.
     kept = {k: v for k, v in os.environ.items() if k != "RUSTFLAGS" and not k.startswith(("GIT_", "NEXTEST"))}
     # A mutant that only a random test catches would survive the next run, so those tests get no case.
+    # All mutants are in one build, so what a little optimising costs is soon won back: the tests over
+    # every small input take a sixth of the time. The checks of overflow stay on.
     return {**kept, "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0", "PROPTEST_CASES": "0",
+            "CARGO_PROFILE_DEV_OPT_LEVEL": "1", "CARGO_PROFILE_TEST_OPT_LEVEL": "1",
             runner: f"bash {os.path.abspath('scripts/limited-test.sh')}"}
 
 

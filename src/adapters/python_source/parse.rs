@@ -3,10 +3,11 @@
 use ruff_python_ast::ModModule;
 use ruff_python_ast::token::TokenKind;
 use ruff_python_parser::lexer::{Lexer, lex};
-use ruff_python_parser::{Mode, Parsed, parse_module};
+use ruff_python_parser::{Mode, parse_module};
 use ruff_source_file::LineIndex;
 use ruff_text_size::TextSize;
 
+use super::aliases;
 use crate::domain::files::File;
 use crate::ports::source_reader::Unreadable;
 
@@ -16,7 +17,8 @@ const DEEPEST: usize = 1_000;
 
 /// A file that is known to be Python.
 pub(super) struct Module<'a> {
-    pub(super) parsed: Parsed<ModModule>,
+    /// The tree, with the known names in the place of those that an import gives them.
+    pub(super) syntax: ModModule,
     source: &'a str,
     lines: LineIndex,
 }
@@ -40,8 +42,10 @@ pub(super) fn module(file: &File) -> Result<Module<'_>, Unreadable> {
     }
     let parsed = parse_module(source)
         .map_err(|e| at(file, source, e.location.start(), &e.error.to_string()))?;
+    let mut syntax = parsed.into_syntax();
+    aliases::resolve(&mut syntax);
     Ok(Module {
-        parsed,
+        syntax,
         source,
         lines: LineIndex::from_source_text(source),
     })

@@ -6,6 +6,7 @@ use std::io::Cursor;
 use brush_parser::ast::Program;
 use brush_parser::{ParseError, Parser, ParserOptions, SourcePosition, Token, tokenize_str};
 
+use super::substitutions::substitutions;
 use crate::domain::files::File;
 use crate::ports::source_reader::Unreadable;
 
@@ -13,9 +14,12 @@ use crate::ports::source_reader::Unreadable;
 /// parser takes twice as long for each further level, so at 40 of them it would not end.
 const DEEPEST: usize = 16;
 
-/// The parser takes the `)` of a pattern for the end of the `$(…)` around it.
+const TOO_DEEP: &str = "parentheses or `case` stand too deep in each other";
+
+/// The parser knows no `select`, and takes the `)` of a pattern for the end of the `$(…)` around it.
 const WRONG_SYNTAX: &str = "the shell syntax is wrong; or this is a `case` within `$(…)`, whose \
-                            patterns can only be read when written as `(a)` instead of `a)`";
+                            patterns can only be read when written as `(a)` instead of `a)`, or a \
+                            `select`, which cannot be read at all";
 
 /// The text of the file.
 pub(super) fn text(file: &File) -> Result<&str, Unreadable> {
@@ -28,14 +32,54 @@ pub(super) fn text(file: &File) -> Result<&str, Unreadable> {
 /// The tree of the script, or where and why it is no shell.
 pub(super) fn program(file: &str, source: &str) -> Result<Program, Unreadable> {
     // What cannot be split into tokens is refused below, with its place.
-    if let Some(place) = tokenize_str(source).ok().and_then(|t| too_deep(&t)) {
-        let cause = "parentheses or `case` stand too deep in each other";
-        return Err(at(file, place, cause));
+    let tokens = tokenize_str(source).unwrap_or_default();
+    if let Some(place) = too_deep(&tokens) {
+        return Err(at(file, place, TOO_DEEP));
     }
     let mut parser = Parser::new(Cursor::new(source.as_bytes()), &ParserOptions::default());
-    parser
+    let program = parser
         .parse_program()
-        .map_err(|error| at(file, place_of(&error, source), &cause_of(&error)))
+        .map_err(|error| at(file, place_of(&error, source), &cause_of(&error)))?;
+    match wrong_substitution(&tokens, 0) {
+        Some((place, cause)) => Err(at(file, place, &cause)),
+        None => Ok(program),
+    }
+}
+
+/// Where the commands of a `$(…)` in one of these words are no shell, and why. A place within a word
+/// is that of the word.
+fn wrong_substitution(tokens: &[Token], depth: usize) -> Option<((usize, usize), String)> {
+    substitutions(tokens)
+        .into_iter()
+        .find_map(|(token, commands)| {
+            let cause = if depth == DEEPEST {
+                Some(TOO_DEEP.to_owned())
+            } else {
+                wrong_commands(&commands, depth)
+            };
+            Some((line_and_column(&token.location().start), cause?))
+        })
+}
+
+/// Why these commands are no shell. Nothing is said where the parser may be the one that is wrong.
+fn wrong_commands(commands: &str, depth: usize) -> Option<String> {
+    let tokens = tokenize_str(commands).unwrap_or_default();
+    let mut parser = Parser::new(Cursor::new(commands.as_bytes()), &ParserOptions::default());
+    match parser.parse_program() {
+        Err(error) => (!is_beyond_the_parser(&tokens)).then(|| cause_of(&error)),
+        Ok(_) => wrong_substitution(&tokens, depth + 1).map(|(_, cause)| cause),
+    }
+}
+
+/// Whether one of two forms stands there that are right and that the parser cannot read: a `case`,
+/// whose `a)` it takes for the end of the `$(…)`, and `x=<(…)`.
+fn is_beyond_the_parser(tokens: &[Token]) -> bool {
+    let is_assigned = |two: &[Token]| match two {
+        [Token::Word(name, _), Token::Operator(sign, _)] => name.ends_with('=') && sign == "<",
+        _ => false,
+    };
+    let has_case = tokens.iter().any(|token| is_word(Some(token), "case"));
+    has_case || tokens.windows(2).any(is_assigned)
 }
 
 /// What has to be closed again.

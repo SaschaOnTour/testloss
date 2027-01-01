@@ -33,6 +33,11 @@ fn a_target_that_the_manifest_switches_off_does_not_run() {
             "Cargo.toml sets test = false for this target",
         ),
         (
+            "[[test]]\nname = \"t\"\nrequired-features = [\"f\"]\n",
+            "tests/t.rs",
+            "Cargo.toml sets required-features for this target",
+        ),
+        (
             "[[bin]]\nname = \"y\"\ntest = false\n",
             "src/bin/y.rs",
             "Cargo.toml sets test = false for this target",
@@ -68,6 +73,10 @@ fn a_target_that_the_manifest_names_runs() {
             "tests/t.rs",
         ),
         ("autotests = false\n", "src/lib.rs"),
+        (
+            "[[test]]\nname = \"t\"\nrequired-features = []\n",
+            "tests/t.rs",
+        ),
         ("[[bin]]\nname = \"y\"\ntest = false\n", "src/main.rs"),
         ("[lib]\npath = \"src/other.rs\"\n", "src/other.rs"),
     ] {

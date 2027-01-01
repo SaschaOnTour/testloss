@@ -28,3 +28,9 @@ does not hold is a finding that stops the change.
 
 ## Entries
 
+- test_vanished | every_pattern_that_fits_no_file_is_pointed_out_in_order | tests/it/configuration.rs | now every_pattern_and_helper_that_is_named_in_vain_is_pointed_out_in_order, which expects the same list and the unused helper `f` in it
+- snapshot_changed | tests/it/snapshots/it__output__a_report_as_json.snap | each finding has a `role` more; nothing else in it changed
+- fewer_assertions 2->1 | a_file_that_may_not_be_read_is_an_error | tests/it/errors.rs | the one on the exit code and the empty output now stands in the helper `closed`, which this test and the next one call
+- test_vanished | an_assertion_about_constants_checks_nothing | tests/it/not_run/python.rs | its cases stand in tests/it/not_run/certain.rs, in the two tests an_assertion_in_python_that_holds_whatever_the_code_does_checks_nothing and an_assertion_in_python_that_can_fail_counts, with 15 more
+- helper_vanished 1->0 | only_a_header_is_cut_off_a_snapshot | src/domain/proofs.rs | the proof is now that of split_header, which cuts; that only a header of insta goes is held against every small text in every_small_text_keeps_the_contract_of_the_snapshot_header
+- fewer_assertions 1->0 | a_file_that_conftest_leaves_out_does_not_run | tests/it/not_run/conftest.rs | the one on a folder now stands in a_folder_that_conftest_leaves_out_does_not_run, beside one on twenty patterns

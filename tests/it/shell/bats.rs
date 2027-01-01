@@ -79,3 +79,20 @@ fn outside_bats_skip_is_a_command_like_any_other() {
     let edited = edited_script("test_a() { x; }\n", "test_a() { skip; }\n");
     assert_eq!(edited, NONE);
 }
+
+#[test]
+fn the_brace_of_a_bats_test_can_stand_behind_any_blank() {
+    for head in ["@test \"x\"\t{", "@test\t\"x\" \t {", "  @test  \"x\"   {"] {
+        let script = format!("{head}\n  true\n}}\n");
+        let gone = ["test_vanished x a.bats:1 old 1->0 tests"];
+        assert_eq!(Repo::changed(&[("a.bats", &script)], &[]).findings(), gone);
+    }
+    // bats takes the last brace of the line for the one of the test, and then fails itself.
+    for script in [
+        "@test \"x\" { echo \" {\"; }\n",
+        "@test \"x\"{\n  true\n}\n",
+    ] {
+        let repo = Repo::new(&[("a.bats", script)]);
+        assert_eq!(repo.run(&["--base", "HEAD"]).code, 2, "{script}");
+    }
+}

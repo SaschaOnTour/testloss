@@ -1,15 +1,18 @@
 //! What the contracts ask, held against right and wrong results. A contract that has become too
 //! weak to tell them apart fails here.
 
+use std::slice;
+
 use super::test;
 use crate::domain::compare::{Comparison, accounts_for_all_gone, compare};
-use crate::domain::files::{File, all_bodies_stand, is_header, snapshot_body};
+use crate::domain::files::{File, all_bodies_stand, all_lines_stand, is_header, snapshot_body};
 use crate::domain::finding::{Kind, adds_up};
 use crate::domain::function::{Function, Ignored, LeftOut, Says};
 use crate::domain::language::Language;
 use crate::domain::losses::{Helpers, names_what_became_weaker, of_pair};
 use crate::domain::multiset::Multiset;
 use crate::domain::pairing::Pair;
+use crate::domain::renames::nobody_is_overlooked;
 use crate::domain::source::{ByFile, Part, Source, is_complete, taken_in};
 
 fn left_out(ignored: Ignored) -> LeftOut {
@@ -22,6 +25,7 @@ fn left_out(ignored: Ignored) -> LeftOut {
 fn source(file: &str, parts: &[(&[&str], Ignored)]) -> Source {
     let part = |(places, ignored): &(&[&str], Ignored)| Part {
         places: places.iter().map(|&place| place.to_owned()).collect(),
+        places_from_root: places.iter().map(|&place| place.to_owned()).collect(),
         left_out: left_out(*ignored),
     };
     Source {
@@ -49,22 +53,51 @@ fn what_a_file_takes_in_is_taken_in_as_well_as_the_file_itself() {
     ];
     let right = by_file(&[("lib", Never), ("a", Never), ("b", Never)]);
     assert_eq!(taken_in(&sources, &by_file(&[("lib", Never)])), right);
-    assert!(is_complete(&right, &sources));
+    let roots = by_file(&[("lib", Never)]);
+    assert!(is_complete(&right, &sources, &roots));
     for wrong in [
         by_file(&[("lib", Never)]),
         by_file(&[("lib", Never), ("a", Never)]),
         by_file(&[("lib", Never), ("a", Never), ("b", Sometimes)]),
         by_file(&[("lib", Never), ("a", Sometimes), ("b", Never)]),
     ] {
-        assert!(!is_complete(&wrong, &sources), "{wrong:?}");
+        assert!(!is_complete(&wrong, &sources, &roots), "{wrong:?}");
     }
     // Neither a condition of the file nor one of the part is a fault of the result.
     let conditional = by_file(&[("lib", Sometimes), ("a", Sometimes), ("b", Sometimes)]);
-    assert!(is_complete(&conditional, &sources));
+    assert!(is_complete(&conditional, &sources, &roots));
     assert!(is_complete(
         &by_file(&[("alone", Never), ("b", Always)]),
-        &sources
+        &sources,
+        &roots
     ));
+}
+
+#[test]
+fn a_file_that_a_run_begins_at_takes_in_others_from_elsewhere() {
+    use Ignored::Never;
+    let part = Part {
+        places: vec!["below".to_owned(), "beside".to_owned()],
+        places_from_root: vec!["beside".to_owned(), "below".to_owned()],
+        left_out: left_out(Never),
+    };
+    let taker = Source {
+        parts: vec![part],
+        ..source("taker", &[])
+    };
+    let sources = [
+        taker,
+        source("top", &[(&["taker"], Never)]),
+        source("below", &[]),
+        source("beside", &[]),
+    ];
+    let from = |root| taken_in(&sources, &by_file(&[(root, Never)]));
+    assert_eq!(
+        from("taker"),
+        by_file(&[("taker", Never), ("beside", Never)])
+    );
+    let all = [("top", Never), ("taker", Never), ("below", Never)];
+    assert_eq!(from("top"), by_file(&all));
 }
 
 #[test]
@@ -73,14 +106,20 @@ fn only_a_whole_header_is_cut_off_a_snapshot() {
     assert_eq!(snapshot_body(whole), b"body");
     assert!(is_header(b""));
     assert!(is_header(b"---\nsource: a.rs\n---\n"));
-    for wrong in [&b"---\nsource: a.rs\n---"[..], b"a\n---\n", b"---\na", b"a"] {
+    for wrong in [
+        &b"---\nsource: a.rs\n---"[..],
+        b"a\n---\n",
+        b"---\na",
+        b"a",
+        b"---\na: b\n---\n",
+    ] {
         assert!(!is_header(wrong), "{}", String::from_utf8_lossy(wrong));
     }
 }
 
 #[test]
 fn a_multiset_holds_what_is_there_and_not_yet_taken_out() {
-    let mut set: Multiset = ["a"].into_iter().collect();
+    let mut set: Multiset<_> = ["a"].into_iter().collect();
     assert!(set.holds("a"));
     assert!(!set.holds("b"));
     set.remove("a");
@@ -176,6 +215,43 @@ fn a_check_whose_name_is_gone_is_accounted_for() {
 }
 
 #[test]
+fn one_that_is_left_or_reported_does_not_account_for_two() {
+    let [one, two, three] = [1, 2, 3].map(|line| test("a", "a", line, &["x"]));
+    let plain = Function {
+        is_test: false,
+        ..test("a", "a", 4, &[])
+    };
+    let before = [one, two, three];
+    let right = compare(&before, slice::from_ref(&plain));
+    assert!(accounts_for_all_gone(
+        &before,
+        slice::from_ref(&plain),
+        &right
+    ));
+    // Another loss of the same function is not that it is gone.
+    let mut wrong = right.clone();
+    wrong.findings.retain(|f| f.kind == Kind::TestVanished);
+    assert_eq!(wrong.findings.len(), 2);
+    assert!(accounts_for_all_gone(
+        &before,
+        slice::from_ref(&plain),
+        &wrong
+    ));
+    wrong.findings[0].kind = Kind::TestIgnored;
+    assert!(!accounts_for_all_gone(
+        &before,
+        slice::from_ref(&plain),
+        &wrong
+    ));
+    wrong.findings.remove(0);
+    assert!(!accounts_for_all_gone(
+        &before,
+        slice::from_ref(&plain),
+        &wrong
+    ));
+}
+
+#[test]
 fn the_counts_of_a_language_are_those_of_its_findings_alone() {
     let mut findings = compare(&[test("a", "a", 1, &[])], &[]).findings;
     findings[0].language = Some(Language::Rust);
@@ -184,4 +260,61 @@ fn the_counts_of_a_language_are_those_of_its_findings_alone() {
     assert!(!adds_up(&counts(0), Language::Rust, &findings));
     assert!(!adds_up(&counts(1), Language::Shell, &findings));
     assert!(adds_up(&counts(0), Language::Shell, &findings));
+}
+
+#[test]
+fn a_line_stands_in_whichever_text_it_is() {
+    let file = |content: &str| File {
+        path: "a".to_owned(),
+        content: content.as_bytes().to_vec(),
+    };
+    let old = file("x\ny\n");
+    for (new, expected) in [
+        ("x\ny\n", true),
+        ("y\r\n\nx", true),
+        ("x\n", false),
+        ("xy\n", false),
+        ("x\ny\n\0", false),
+        ("", false),
+    ] {
+        assert_eq!(all_lines_stand(&[&old], &[&file(new)]), expected, "{new:?}");
+    }
+    assert!(all_lines_stand(&[&old], &[&file("x"), &file("y")]));
+    // What is no text has no lines, and an empty one has none that could be lost.
+    assert!(all_lines_stand(&[&file("x\0"), &file("\n")], &[]));
+}
+
+#[test]
+fn whoever_stands_in_a_free_new_function_was_overlooked() {
+    let with = |body: &str, assertions: &[&str]| Function {
+        body: body.to_owned(),
+        ..test("a", "a", 1, assertions)
+    };
+    let old = with("old", &["x", "y"]);
+    for (new, expected) in [
+        (with("new", &["x", "y", "z"]), false),
+        (with("new", &["x"]), true),
+        (with("new", &["y", "y"]), true),
+        (with("old", &[]), true),
+    ] {
+        assert_eq!(
+            nobody_is_overlooked(&[&old], &[], &[&new]),
+            expected,
+            "{new:?}"
+        );
+        let pair = Pair {
+            before: &old,
+            after: &new,
+        };
+        assert!(nobody_is_overlooked(&[&old], &[pair], &[&new]), "{new:?}");
+    }
+    let without = with("old", &[]);
+    assert!(!nobody_is_overlooked(&[&without], &[], &[&without]));
+    assert!(nobody_is_overlooked(
+        &[&without],
+        &[],
+        &[&with("new", &["x"])]
+    ));
+    let empty = with("", &[]);
+    assert!(nobody_is_overlooked(&[&empty], &[], &[&empty]));
 }

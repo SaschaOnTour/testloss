@@ -72,6 +72,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "snapshot_changed",
       "revision": "new",
       "language": null,
+      "role": null,
       "name": null,
       "count": null
     },
@@ -81,6 +82,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "snapshot_deleted",
       "revision": "old",
       "language": null,
+      "role": null,
       "name": null,
       "count": null
     },
@@ -90,6 +92,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "data_shortened",
       "revision": "new",
       "language": null,
+      "role": null,
       "name": null,
       "count": {
         "unit": "lines",
@@ -103,6 +106,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "data_deleted",
       "revision": "old",
       "language": null,
+      "role": null,
       "name": null,
       "count": null
     },
@@ -112,6 +116,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "test_vanished",
       "revision": "old",
       "language": "rust",
+      "role": "test",
       "name": "gone",
       "count": {
         "unit": "tests",
@@ -125,6 +130,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "test_vanished",
       "revision": "old",
       "language": "rust",
+      "role": "test",
       "name": "twice",
       "count": {
         "unit": "tests",
@@ -138,6 +144,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "should_panic_lost",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "moved_into_helper",
       "count": null
     },
@@ -147,6 +154,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "fewer_assertions",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "moved_into_helper",
       "count": {
         "unit": "assertions",
@@ -168,6 +176,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "weaker_assertions",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "weaker",
       "count": {
         "unit": "comparisons",
@@ -181,6 +190,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "test_ignored",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "ignored",
       "count": null
     },
@@ -190,6 +200,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "test_attribute_lost",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "attribute",
       "count": null
     },
@@ -199,6 +210,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "fewer_cases",
       "revision": "new",
       "language": "rust",
+      "role": "test",
       "name": "goes_through_cases",
       "count": {
         "unit": "cases",
@@ -212,6 +224,7 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
       "kind": "helper_vanished",
       "revision": "old",
       "language": "rust",
+      "role": "helper",
       "name": "helper",
       "count": {
         "unit": "assertions",
@@ -222,6 +235,8 @@ expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json
   ],
   "renamed": [
     {
+      "language": "rust",
+      "role": "test",
       "from": {
         "file": "src/lib.rs",
         "line": 16,

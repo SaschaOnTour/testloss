@@ -1,11 +1,10 @@
 //! Which files a `conftest.py` keeps `pytest` from collecting.
 
-use std::iter::once;
-
 use ruff_python_ast::{Expr, Stmt};
 
 use super::marks::nested;
 use super::parse::Module;
+use super::pattern;
 use super::vocabulary::last_name;
 use crate::domain::function::{Ignored, LeftOut};
 
@@ -37,7 +36,7 @@ impl Conftest {
         Self {
             file: file.to_owned(),
             folder: file.strip_suffix(NAME).unwrap_or_default().to_owned(),
-            entries: entries(&module.parsed.syntax().body, Ignored::Always),
+            entries: entries(&module.syntax.body, Ignored::Always),
         }
     }
 
@@ -61,35 +60,15 @@ impl What {
     fn covers(&self, path: &str) -> bool {
         match self {
             Self::Path(place) => is_within(place, path),
-            Self::Pattern(pattern) => fits(pattern, path),
+            Self::Pattern(pattern) => pattern::covers(pattern, path),
         }
     }
 }
 
 fn is_within(place: &str, path: &str) -> bool {
-    let rest = path.strip_prefix(place);
-    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// `*` stands for any text, a `/` included, and `?` for any character.
-fn fits(pattern: &str, path: &str) -> bool {
-    let path: Vec<_> = path.chars().collect();
-    // Of each beginning of the path, by its length, whether the pattern so far fits it.
-    let mut fitting: Vec<_> = once(true).chain(path.iter().map(|_| false)).collect();
-    for wanted in pattern.chars() {
-        if wanted == '*' {
-            let mut is_behind = false;
-            for fits in &mut fitting {
-                is_behind |= *fits;
-                *fits = is_behind;
-            }
-        } else {
-            let next = path.iter().zip(&fitting);
-            let next = next.map(|(found, fits)| *fits && (wanted == '?' || wanted == *found));
-            fitting = once(false).chain(next).collect();
-        }
-    }
-    fitting.last() == Some(&true)
+    let place = pattern::plain(place);
+    let mut folders = path.split('/');
+    place.split('/').all(|part| folders.next() == Some(part))
 }
 
 /// The entries that these statements add. Those in an `if` count under a condition.

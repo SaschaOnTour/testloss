@@ -99,15 +99,16 @@ fn an_assertion_that_is_not_reached_checks_nothing() {
     each(
         &[
             "return\n    assert f() == 1",
-            "pytest.skip('why')\n    assert f() == 1",
-            "self.skipTest('why')\n    assert f() == 1",
-            "raise SkipTest\n    assert f() == 1",
+            "if 1: pytest.skip('why')\n    assert f() == 1",
+            "if x: self.skipTest('why')\n    else: raise SkipTest\n    assert f() == 1",
             "sys.exit(0)\n    assert f() == 1",
             "exit()\n    assert f() == 1",
             "return\n    def g(): pass\n    assert f() == 1",
-            "skip()\n    assert f() == 1",
+            "from sys import exit as leave\n    leave()\n    assert f() == 1",
             "if False:\n        assert f() == 1",
             "if 0:\n        assert f() == 1",
+            "if x:\n        pass\n    elif False:\n        assert f() == 1",
+            "if x:\n        pass\n    elif 1:\n        pass\n    else:\n        assert f() == 1",
             "while False:\n        assert f() == 1",
             "for x in y:\n        continue\n        assert f() == 1",
             "for x in y:\n        break\n        assert f() == 1",
@@ -120,12 +121,16 @@ fn an_assertion_that_is_not_reached_checks_nothing() {
             "if x:\n        return\n    assert f() == 1",
             "if x:\n        pytest.skip('why')\n    assert f() == 1",
             "x.skip\n    assert f() == 1",
+            "from lib import exit\n    exit()\n    assert f() == 1",
+            "def exit(): pass\n    exit()\n    assert f() == 1",
             "return self.assertEqual(f(), 1)",
             "x.skip()\n    assert f() == 1",
             "x.exit()\n    assert f() == 1",
             "x().exit()\n    assert f() == 1",
             "if False:\n        pass\n    else:\n        assert f() == 1",
             "if 1:\n        assert f() == 1",
+            "if self.assertEqual(f(), 1):\n        pass",
+            "if x:\n        pass\n    elif self.assertEqual(f(), 1):\n        pass",
             "if x:\n        assert f() == 1",
             "while x:\n        assert f() == 1",
             "while False:\n        pass\n    else:\n        assert f() == 1",
@@ -138,40 +143,10 @@ fn an_assertion_that_is_not_reached_checks_nothing() {
 }
 
 #[test]
-fn an_assertion_about_constants_checks_nothing() {
-    let test = |body: &str| format!("def test_a(self):\n    {body}\n");
-    each(
-        &[
-            "assert True",
-            "assert 1 == 1",
-            "assert 'a' in 'abc', x",
-            "self.assertTrue(True)",
-            "self.assertFalse(False)",
-            "self.assertEqual(1, 1, x)",
-            "self.assertIsNone(None)",
-        ],
-        &["fewer_assertions test_a test_a.py:1 new 1->0 assertions"],
-        |body| after(&test(body)),
-    );
-    let old = test("assert x");
-    each(
-        &[
-            "assert False",
-            "assert False, x",
-            "self.assertTrue(False)",
-            "assert 1 == x",
-            "assert_that(1, 1)",
-            "self.assertEqual(1, x)",
-            "self.assertTrue()",
-        ],
-        &NONE,
-        |body| edited("test_a.py", &old, &test(body)),
-    );
-}
-
-#[test]
 fn an_error_that_is_no_longer_expected_is_a_lost_assertion() {
-    let test = |call: &str| format!("def test_a():\n    with {call}:\n        f()\n");
+    let test = |call: &str| {
+        format!("from pytest import raises\ndef test_a():\n    with {call}:\n        f()\n")
+    };
     each(
         &[
             "pytest.raises(E)",
@@ -179,16 +154,16 @@ fn an_error_that_is_no_longer_expected_is_a_lost_assertion() {
             "pytest.warns(E)",
             "pytest.deprecated_call()",
         ],
-        &["fewer_assertions test_a test_a.py:1 new 1->0 assertions"],
+        &["fewer_assertions test_a test_a.py:2 new 1->0 assertions"],
         |call| edited("test_a.py", &test(call), &test("x")),
     );
     assert_eq!(
         edited(
             "test_a.py",
             &test("pytest.raises(E)"),
-            "def test_a():\n    assert f()\n"
+            "\ndef test_a():\n    assert f()\n"
         ),
-        ["weaker_assertions test_a test_a.py:1 new 1->0 comparisons"]
+        ["weaker_assertions test_a test_a.py:2 new 1->0 comparisons"]
     );
 }
 
@@ -206,4 +181,107 @@ fn the_report_counts_the_assertions_that_are_idle() {
             "{idle}"
         );
     }
+}
+
+#[test]
+fn a_test_that_gives_itself_up_does_not_run() {
+    let imports = "from unittest import SkipTest\nfrom pytest import skip as off\n";
+    let test = |body: &str| format!("{imports}def test_a():\n    {body}\n    assert f() == 1\n");
+    for (body, is_off) in [
+        ("pytest.skip('why')", true),
+        ("pytest.xfail('why')", true),
+        ("self.skipTest('why')", true),
+        ("raise SkipTest", true),
+        ("raise unittest.SkipTest('why')", true),
+        ("off('why')", true),
+        ("x = 1\n    pytest.skip('why')", true),
+        ("if x: pytest.skip('why')", false),
+        ("return pytest.skip('why')", true),
+        ("with x: pytest.skip('why')", true),
+        ("with x() as y, z():\n        pytest.skip('why')", true),
+        ("with x(): raise SkipTest", true),
+        ("with pytest.raises(E): pytest.skip('why')", false),
+        ("with suppress(SkipTest): raise SkipTest", false),
+        ("with self.subTest('x'): self.skipTest('why')", false),
+        ("with subtests.test('x'): pytest.skip('why')", false),
+        (
+            "with x(), self.assertRaises(SkipTest): raise SkipTest",
+            false,
+        ),
+        ("with x():\n        y()\n        pytest.skip('why')", false),
+        ("suite.skipTest('why')", false),
+        ("skip('why')", false),
+        ("x.skip('why')", false),
+        ("def g(): pytest.skip('why')", false),
+    ] {
+        let expected = is_off.then(|| "test_ignored test_a test_a.py:3 new".to_owned());
+        assert_eq!(
+            edited("test_a.py", &test("x = 1"), &test(body)),
+            Vec::from_iter(expected),
+            "{body}"
+        );
+    }
+    // Without an assertion too.
+    let bare = |body: &str| format!("def test_a():\n    {body}\n    f()\n");
+    assert_eq!(
+        edited("test_a.py", &bare("x = 1"), &bare("pytest.skip()")),
+        OFF
+    );
+}
+
+/// The usual way to give several classes the same tests.
+#[test]
+fn a_class_whose_tests_another_one_takes_up_runs() {
+    let old = "class TestA:\n    def test_a(self): assert f() == 1\n";
+    let base = "class Base:\n    def test_a(self): assert f() == 1\n    __test__ = False\n";
+    let off = ["test_ignored test_a test_a.py:2 new"];
+    for (others, is_off) in [
+        ("class TestA(Base):\n    __test__ = True\n", false),
+        (
+            "class B(Base): pass\nclass TestA(B):\n    __test__ = True\n",
+            false,
+        ),
+        ("class TestA(Base): pass\n", true),
+        (
+            "class TestA(C): pass\nclass C(Base):\n    def __init_subclass__(cls): cls.__test__ = True\n",
+            true,
+        ),
+        ("class TestA(Base[int]):\n    __test__ = True\n", false),
+        ("class TestA(Base): pass\nTestA.__test__ = True\n", false),
+        ("class TestA(Base): pass\nTestA.__test__ = False\n", true),
+        ("class TestA(Base): pass\nTestB.__test__ = True\n", true),
+        // Two that have each other for a base are an error of Python, and no endless search.
+        (
+            "class TestA(Base, B):\n    __test__ = True\nclass B(TestA): pass\n",
+            false,
+        ),
+        ("class TestA(Other):\n    __test__ = True\n", true),
+        ("class TestA(Base):\n    __test__ = False\n", true),
+    ] {
+        let expected: &[&str] = if is_off { &off } else { &[] };
+        assert_eq!(
+            edited("test_a.py", old, &format!("{base}{others}")),
+            expected,
+            "{others}"
+        );
+    }
+    let sets = "    def __init_subclass__(cls): cls.__test__ = True\n";
+    for (others, findings) in [("class TestA(Base): pass\n", &NONE[..]), ("", &off)] {
+        let new = format!("{base}{sets}{others}");
+        assert_eq!(edited("test_a.py", old, &new), findings, "{others}");
+    }
+    let skipped = format!("{base}    pytestmark = mark.skip\n    x = 1\n");
+    let taken_up = format!("{skipped}class TestA(Base):\n    __test__ = True\n");
+    assert_eq!(edited("test_a.py", old, &taken_up), off);
+}
+
+#[test]
+fn a_fixture_is_no_test_whatever_its_name() {
+    let fixture = |name: &str| {
+        format!("@pytest.fixture(scope='module')\ndef {name}():\n    return f()\n{TEST}")
+    };
+    assert_eq!(
+        edited("test_a.py", &fixture("test_client"), &fixture("client")),
+        NONE
+    );
 }

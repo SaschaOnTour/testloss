@@ -4,9 +4,14 @@
 //! that the configuration names.
 
 mod bats;
+mod calls;
+mod commands;
+mod flow;
 mod own_parts;
 mod parse;
 mod parts;
+mod said;
+mod substitutions;
 mod walk;
 mod words;
 

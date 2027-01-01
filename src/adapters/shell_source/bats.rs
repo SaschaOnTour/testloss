@@ -60,12 +60,19 @@ fn rewritten(source: &str, names: &mut BTreeMap<String, String>) -> String {
     lines.collect()
 }
 
-/// The name and what follows the brace in `@test name {`.
+/// The name and what follows the brace in `@test name {`. As for bats, it is the last brace of the
+/// line with a blank before it.
 fn head(line: &str) -> Option<(&str, &str)> {
     let rest = line.trim_start().strip_prefix(TEST)?;
-    let (name, rest) = rest.rsplit_once(" {")?;
-    let is_apart = name.starts_with(char::is_whitespace);
-    (is_apart && !name.trim().is_empty()).then_some((name.trim(), rest))
+    let is_apart = |(brace, _): &(usize, &str)| rest[..*brace].ends_with(is_blank);
+    let (brace, _) = rest.rmatch_indices('{').find(is_apart)?;
+    let name = &rest[..brace];
+    let is_name = name.starts_with(is_blank) && !name.trim().is_empty();
+    is_name.then_some((name.trim(), &rest[brace + 1..]))
+}
+
+fn is_blank(sign: char) -> bool {
+    matches!(sign, ' ' | '\t')
 }
 
 fn unquoted(name: &str) -> &str {

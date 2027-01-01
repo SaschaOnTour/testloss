@@ -46,6 +46,26 @@ impl Kind {
     ];
 }
 
+/// What a function was in the older tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Role {
+    Test,
+    /// A function that asserts and is no test.
+    Helper,
+}
+
+impl Role {
+    #[ensures(matches!(ret, Self::Test) == function.is_test)]
+    pub(crate) fn of(function: &Function) -> Self {
+        if function.is_test {
+            Self::Test
+        } else {
+            Self::Helper
+        }
+    }
+}
+
 /// The tree a file and a line are to be looked up in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +141,8 @@ pub(crate) struct Finding {
     pub(crate) revision: Revision,
     /// The language of the test or helper; a file as a whole has none.
     pub(crate) language: Option<Language>,
+    /// What it is about; a file as a whole is neither.
+    pub(crate) role: Option<Role>,
     /// The test or helper; a file as a whole has none.
     pub(crate) name: Option<String>,
     pub(crate) count: Option<Count>,
@@ -140,9 +162,11 @@ pub(crate) fn all_fell(findings: &[Finding]) -> bool {
     counts.all(Count::fell)
 }
 
-/// A test that has another name now.
+/// A test or helper that has another name now.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) struct Rename {
+    pub(crate) language: Option<Language>,
+    pub(crate) role: Role,
     pub(crate) from: Named,
     pub(crate) to: Named,
 }

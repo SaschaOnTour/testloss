@@ -1,9 +1,11 @@
 //! Answers in a form git has never given so far.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 
 use super::command::Git;
-use super::{blobs, listing};
+use super::{blobs, listing, working_tree};
 
 const ALL: fn(&str) -> bool = |_| true;
 
@@ -72,4 +74,20 @@ fn a_git_that_does_not_read_its_input_is_an_error() {
         error.contains("nonsense") && !error.contains("cannot run git"),
         "{error}"
     );
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_up_is_an_error_and_a_missing_one_is_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let read = |path: &str| {
+        let paths = BTreeSet::from([path.to_owned()]);
+        working_tree::read(folder.path(), &paths).map(|files| files.len())
+    };
+    fs::write(folder.path().join("a"), "").unwrap();
+    assert_eq!(read("a"), Ok(1));
+    assert_eq!(read("b"), Ok(0));
+    assert_eq!(read("a/b"), Ok(0));
+    // No file can have such a name.
+    let error = read(&"a".repeat(1_000)).unwrap_err().to_string();
+    assert!(error.contains("cannot read aaa"), "{error}");
 }

@@ -1,7 +1,8 @@
 //! Which names make a test, which assert, and what an assertion says.
 
-use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall};
+use ruff_python_ast::{BoolOp, CmpOp, Expr, ExprCall, ExprCompare};
 
+use super::flow::truth;
 use crate::domain::function::Says;
 
 const TEST_PREFIX: &str = "test";
@@ -60,9 +61,10 @@ pub(super) struct Vocabulary<'a> {
 }
 
 impl Vocabulary<'_> {
-    pub(super) fn is_assertion(self, name: &str) -> bool {
+    /// Whether the call of `function`, whose last name is `name`, asserts something.
+    pub(super) fn is_assertion(self, function: &Expr, name: &str) -> bool {
         name.starts_with(ASSERTION_PREFIX)
-            || EXPECTATIONS.contains(&name)
+            || EXPECTATIONS.contains(&name) && is_from(function, "pytest", name)
             || self.assertions.iter().any(|a| a == name)
     }
 }
@@ -76,16 +78,13 @@ pub(super) fn last_name(expression: &Expr) -> Option<&str> {
     }
 }
 
-/// Whether `function` is `name` itself or `module.name`, and not the method of some object.
+/// Whether `function` is `module.name`, and not the method of some object.
 pub(super) fn is_from(function: &Expr, module: &str, name: &str) -> bool {
-    match function {
-        Expr::Name(own) => own.id == name,
-        Expr::Attribute(own) => {
-            let of = own.value.as_name_expr();
-            own.attr.id == name && of.is_some_and(|of| of.id == module)
-        }
-        _ => false,
-    }
+    let own = function.as_attribute_expr();
+    own.is_some_and(|own| {
+        let of = own.value.as_name_expr();
+        own.attr.id == name && of.is_some_and(|of| of.id == module)
+    })
 }
 
 /// What the call of the assertion `name` says. `assertEqual(x, True)` says no more than
@@ -111,14 +110,13 @@ pub(super) fn call_says(name: &str, call: &ExprCall) -> Says {
 pub(super) fn is_idle_call(name: &str, call: &ExprCall) -> bool {
     let arguments = &call.arguments.args;
     let holds = |index: usize| arguments.get(index).is_some_and(is_constant);
-    let is = |value: bool| {
-        let first = arguments.first().and_then(Expr::as_boolean_literal_expr);
-        first.is_some_and(|literal| literal.value == value)
-    };
+    let is = |value: bool| arguments.first().and_then(truth) == Some(value);
     match name {
         "assertTrue" => is(true),
         "assertFalse" => is(false),
         "assertIsNone" | "assertIsNotNone" => holds(0),
+        // The name and the level of the log that is watched.
+        "assertLogs" => false,
         _ if NAME_A_VALUE.contains(&name) || NAME_A_CONDITION.contains(&name) => {
             holds(0) && holds(1)
         }
@@ -130,10 +128,17 @@ pub(super) fn is_idle_call(name: &str, call: &ExprCall) -> bool {
 /// never reached.
 pub(super) fn is_idle(test: &Expr) -> bool {
     match test {
-        Expr::BooleanLiteral(literal) => literal.value,
-        Expr::Compare(compare) => compare.operands.iter().all(is_constant),
-        _ => false,
+        Expr::Compare(compare) => compares_constants(compare),
+        other => always_holds(other),
     }
+}
+
+fn compares_constants(compare: &ExprCompare) -> bool {
+    compare.operands.iter().all(is_constant)
+}
+
+fn always_holds(condition: &Expr) -> bool {
+    truth(condition).unwrap_or(false)
 }
 
 fn is_constant(expression: &Expr) -> bool {

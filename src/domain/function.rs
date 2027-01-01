@@ -58,6 +58,7 @@ pub(crate) struct Function {
     pub(crate) ignored: Ignored,
     /// Whether something other than a mark leaves it out.
     pub(crate) left_out: LeftOut,
+    pub(crate) called: Called,
     pub(crate) should_panic: bool,
     pub(crate) assertions: Vec<Assertion>,
     /// How many assertions stand there that are never reached or compare constants. They check
@@ -85,6 +86,18 @@ impl Function {
     pub(crate) fn saying(&self, what: Says) -> usize {
         self.assertions.iter().filter(|a| a.says == what).count()
     }
+}
+
+/// Whether the file a function stands in runs it. One version alone does not say whether a test runs
+/// that nobody calls, since a harness may find it. That a call is gone does (INV-12).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Called {
+    /// Somebody else may run it, or always does.
+    #[default]
+    Unknown,
+    Yes,
+    /// Nothing that runs calls it, and how that comes.
+    No(String),
 }
 
 /// Whether something is left out of a normal run by what stands elsewhere, and why.

@@ -10,12 +10,13 @@ use crate::adapters::git::GitRepository;
 use crate::adapters::python_source::PythonReader;
 use crate::adapters::report::{json, text};
 use crate::adapters::rust_source::{RustReader, Vocabulary};
-use crate::adapters::settings::{DEFAULT_FILE, Settings, SettingsError};
+use crate::adapters::settings::{Settings, SettingsError};
 use crate::adapters::shell_source::ShellReader;
 use crate::adapters::side_by_side::SideBySide;
 use crate::app::check::{Check, CheckError};
 use crate::domain::finding::Report;
 use crate::domain::language::Language;
+use crate::ports::in_use::InUse;
 use crate::ports::repository::RepositoryError;
 
 const FOUND: u8 = 1;
@@ -103,7 +104,7 @@ fn report(arguments: &Arguments) -> Outcome {
 
 fn check(arguments: &Arguments) -> Result<Report, Failure> {
     let repository = GitRepository::open(&arguments.repo)?;
-    let settings = settings(arguments, repository.root())?;
+    let (settings, in_use) = settings(arguments, repository.root())?;
     let rust = RustReader {
         vocabulary: Vocabulary {
             test_attributes: settings.test_attributes.clone(),
@@ -127,14 +128,14 @@ fn check(arguments: &Arguments) -> Result<Report, Failure> {
         ],
         run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
         rules: &settings,
-        settings_file: arguments.config.is_none().then_some(DEFAULT_FILE),
+        in_use: &in_use,
     };
     Ok(check.run(&arguments.base)?)
 }
 
-fn settings(arguments: &Arguments, root: &Path) -> Result<Settings, SettingsError> {
+fn settings(arguments: &Arguments, root: &Path) -> Result<(Settings, InUse), SettingsError> {
     match &arguments.config {
-        Some(file) => Settings::load(file),
+        Some(file) => Settings::load(file, root),
         None => Settings::load_default(root),
     }
 }

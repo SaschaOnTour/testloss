@@ -19,14 +19,23 @@ What stands there but does not run or check is no longer counted as if it did:
 - **An assertion that is not reached, or that compares constants,** is not counted. The finding
   says how many of them are there.
 
-A reader hands over the files that a file takes in, and `RunRules` say which files a run begins at. The domain
-follows them, since that is the same for every language. Where nothing says what is built, because
-no `Cargo.toml` with a package is above the file, nothing is reported.
+A reader hands over the files that a file takes in, and `RunRules` say which files a run begins at.
+The domain follows them, since that is the same for every language. Where nothing says what is built,
+because no `Cargo.toml` with a package is above the file, nothing is reported.
 
 `Cargo.toml` is read with the `toml` crate in `rust_source/manifest.rs`, beside the configuration. It
 says what a Rust file means and has nothing to do with the settings.
 
-Only what holds without a doubt counts as "never". A `return` under an `if` is not followed.
+Only what holds in every run counts as "never". What a reader has to ask for that is the same in
+every language: whether a condition has one value in every run, how far that leaves the branches of
+an `if` out, and whether such an `if` is always left. `src/domain/choice.rs` answers it once, and its
+tests hold the answers against every run there could be. A reader only says what is a constant, which
+branches there are, and what leaves a function there. Loops, `match` and `try` are not followed.
+
+Whether a shell function runs cannot be told from one version alone: a harness such as `shunit2` runs
+what no line names. What can be told is that the script called a test and no longer does. So a reader
+says of each function whether it is called, and the domain compares the two (`Called` in
+`src/domain/function.rs`). A first version judged each script by itself and was wrong both ways.
 
 ## Consequences
 

@@ -75,6 +75,8 @@ start 'tests with coverage' cargo llvm-cov --json --output-path coverage.json ne
 start 'index' ridx scip . --output index.scip
 finish
 
+# As crates.io gets it, and with its tests.
+start 'package' scripts/package.sh
 start 'rustqual' rustqual . --fail-on-warnings --coverage coverage.json --scip index.scip
 if [[ -n $base ]]; then
   start 'reasons for lost tests' lost

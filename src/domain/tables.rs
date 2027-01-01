@@ -48,6 +48,6 @@ fn without<'a>(tables: &'a [Table], others: &[Table]) -> Vec<&'a Table> {
     tables.iter().filter(|table| !is_among(table)).collect()
 }
 
-fn rows(table: &Table) -> Multiset<'_> {
+fn rows(table: &Table) -> Multiset<&str> {
     table.iter().map(String::as_str).collect()
 }

@@ -51,7 +51,7 @@ impl GitRepository {
     }
 
     fn list_after(&self) -> Result<Vec<u8>, RepositoryError> {
-        self.git.output(&[
+        self.git.full_output(&[
             "ls-files",
             "-z",
             "-t",
@@ -74,7 +74,7 @@ impl Repository for GitRepository {
         let paths = listing::working_paths(&after, wanted)?;
         Ok(Trees {
             before: blobs::read(&self.git, blobs)?,
-            after: working_tree::read(&self.root, paths)?,
+            after: working_tree::read(&self.root, &paths)?,
             paths: listing::all_paths(&before, &after),
             commit,
         })

@@ -1,7 +1,8 @@
 //! The report as text.
 
 use crate::domain::finding::{
-    Compared, Count, Counts, Finding, Kind, Named, NewHelper, Rename, Report, Revision, Sizes, Unit,
+    Compared, Count, Counts, Finding, Kind, Named, NewHelper, Rename, Report, Revision, Role,
+    Sizes, Unit,
 };
 use crate::domain::language::Language;
 
@@ -71,7 +72,13 @@ fn finding(finding: &Finding, base: &str) -> String {
         Revision::New => String::new(),
     };
     let name = finding.name.as_deref();
-    let name = name.map_or(String::new(), |name| format!("{name}: "));
+    let name = name.map_or(String::new(), |name| {
+        // Of a vanished one the title says it.
+        let role = finding
+            .role
+            .filter(|_| finding.kind != Kind::HelperVanished);
+        format!("{name}{}: ", role.map_or("", self::role))
+    });
     let hints: String = finding.new_helpers.iter().map(hint).collect();
     let successor = finding.perhaps_now.as_ref();
     let successor = successor.map_or(String::new(), perhaps);
@@ -83,6 +90,14 @@ fn finding(finding: &Finding, base: &str) -> String {
         title(finding.kind),
         finding.count.map_or(String::new(), counted),
     )
+}
+
+/// Behind the name of what is no test.
+fn role(role: Role) -> &'static str {
+    match role {
+        Role::Test => "",
+        Role::Helper => " (helper)",
+    }
 }
 
 /// The kind as it reads in a finding and in the counts.
@@ -131,8 +146,9 @@ fn perhaps(Named { file, line, name }: &Named) -> String {
 }
 
 fn renames(renames: &[Rename]) -> String {
-    let list = renames.iter().map(|Rename { from, to }| {
-        format!("  {} → {} ({}:{})\n", from.name, to.name, to.file, to.line)
+    let list = renames.iter().map(|Rename { from, to, role, .. }| {
+        let (from, role) = (&from.name, self::role(*role));
+        format!("  {from}{role} → {} ({}:{})\n", to.name, to.file, to.line)
     });
     let list: String = list.collect();
     match list.as_str() {

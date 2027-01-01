@@ -2,6 +2,7 @@
 
 use proc_macro2::{Group, TokenTree};
 
+use super::branches::truth;
 use super::items::is_punct;
 use crate::domain::function::Says;
 
@@ -32,7 +33,7 @@ impl Vocabulary {
 
     /// What an assertion macro says. `assert_eq!(x, true)` says no more than `assert!(x)`.
     pub(super) fn macro_says(name: &str, arguments: &Group) -> Says {
-        if ASSERTION_PREFIXES.contains(&name) || has_bool_argument(arguments) {
+        if ASSERTION_PREFIXES.contains(&name) || has_bool_argument(name, arguments) {
             Says::ThatAConditionHolds
         } else {
             Says::WhatAValueIs
@@ -40,33 +41,51 @@ impl Vocabulary {
     }
 }
 
-/// Whether an assertion macro compares nothing but constants. One about `false` checks something: that
-/// it is never reached.
+/// Whether an assertion macro holds whatever the code does. One that never holds checks something:
+/// that it is not reached.
 pub(super) fn is_idle(name: &str, arguments: &Group) -> bool {
-    let compared = if ASSERTION_PREFIXES.contains(&name) {
-        1
-    } else if name.ends_with("_eq") || name.ends_with("_ne") {
-        2
-    } else {
+    let Some(compared) = compared(name) else {
         return false;
     };
     let tokens: Vec<_> = arguments.stream().into_iter().collect();
-    let mut compared = tokens.split(|token| is_punct(token, ',')).take(compared);
-    compared.all(is_constant)
+    let mut arguments = tokens.split(|token| is_punct(token, ',')).take(compared);
+    let truth = truth(first(&tokens)).filter(|_| compared == 1);
+    truth.unwrap_or_else(|| arguments.all(is_constant))
+}
+
+/// How many arguments a known macro holds the code to. What follows them is the message. What a macro
+/// of the project does with its own is not known.
+fn compared(name: &str) -> Option<usize> {
+    let is_one_with = |ending: &str| {
+        let beginning = name.strip_suffix(ending);
+        beginning.is_some_and(|beginning| ASSERTION_PREFIXES.contains(&beginning))
+    };
+    if is_one_with("") {
+        Some(1)
+    } else {
+        (is_one_with("_eq") || is_one_with("_ne")).then_some(2)
+    }
+}
+
+/// The first argument.
+fn first(tokens: &[TokenTree]) -> &[TokenTree] {
+    let mut arguments = tokens.split(|token| is_punct(token, ','));
+    arguments.next().unwrap_or_default()
 }
 
 fn is_constant(argument: &[TokenTree]) -> bool {
     argument.iter().all(|token| match token {
-        TokenTree::Ident(word) => word == "true",
+        TokenTree::Ident(word) => word == "true" || word == "false",
         TokenTree::Literal(_) | TokenTree::Punct(_) => true,
-        TokenTree::Group(_) => false,
+        TokenTree::Group(group) => is_constant(&group.stream().into_iter().collect::<Vec<_>>()),
     })
 }
 
-fn has_bool_argument(arguments: &Group) -> bool {
+fn has_bool_argument(name: &str, arguments: &Group) -> bool {
     let tokens: Vec<_> = arguments.stream().into_iter().collect();
-    let mut arguments = tokens.split(|token| is_punct(token, ','));
-    arguments.any(|argument| match argument {
+    let arguments = tokens.split(|token| is_punct(token, ','));
+    let mut compared = arguments.take(compared(name).unwrap_or(usize::MAX));
+    compared.any(|argument| match argument {
         [TokenTree::Ident(value)] => value == "true" || value == "false",
         _ => false,
     })

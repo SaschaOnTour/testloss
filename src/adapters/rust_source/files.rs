@@ -2,31 +2,62 @@
 
 use std::iter::once;
 
-/// The places for the module `name` that `file` declares within `modules`. A `path` is one that an
-/// attribute names.
-pub(super) fn of_module(
-    file: &str,
-    modules: &[String],
-    name: &str,
-    path: Option<&str>,
-) -> Vec<String> {
-    let (folder, stem) = split(file);
-    let inner: String = modules.iter().flat_map(|module| [module, "/"]).collect();
-    // Which of the two folders it is depends on whether the file is the root of its crate.
-    let folders = [
-        format!("{folder}{stem}/{inner}"),
-        format!("{folder}{inner}"),
-    ];
-    let named = path.into_iter().flat_map(|path| {
-        let beside = modules.is_empty().then(|| format!("{folder}{path}"));
-        let within = folders.iter().map(move |folder| format!("{folder}{path}"));
-        beside.into_iter().chain(within)
-    });
-    let usual = folders.iter().flat_map(|folder| {
-        let base = format!("{folder}{name}");
-        once(format!("{base}.rs")).chain(once(format!("{base}/mod.rs")))
-    });
-    named.chain(usual).map(|path| resolved(&path)).collect()
+/// A `mod name;`
+pub(super) struct Module<'a> {
+    pub(super) file: &'a str,
+    /// The folders of the inline modules around it, outermost first.
+    pub(super) folders: &'a [String],
+    pub(super) name: &'a str,
+    /// The file that an attribute names. Then no other one is meant.
+    pub(super) path: Option<&'a str>,
+}
+
+impl Module<'_> {
+    /// Its places. Which folder is the right one is not always known, so the other one comes last.
+    pub(super) fn places(&self) -> Vec<String> {
+        let [beside, below] = self.folders();
+        self.within([&below, &beside])
+    }
+
+    /// The same if a crate begins at the file: a module then stands beside it.
+    pub(super) fn places_from_root(&self) -> Vec<String> {
+        let [beside, below] = self.folders();
+        self.within([&beside, &below])
+    }
+
+    /// The folders beside the file and below its name. Of `a/mod.rs` that is `a` both times.
+    fn folders(&self) -> [String; 2] {
+        let (folder, stem) = split(self.file);
+        let below = Some(stem).filter(|stem| *stem != "mod");
+        let below: String = below.iter().flat_map(|stem| [*stem, "/"]).collect();
+        let inner = self.folders.iter().flat_map(|folder| [folder, "/"]);
+        let inner: String = inner.collect();
+        [String::new(), below].map(|below| format!("{folder}{below}{inner}"))
+    }
+
+    /// The places in these folders.
+    fn within(&self, folders: [&str; 2]) -> Vec<String> {
+        let places = match self.path {
+            Some(path) => self.named(path, folders),
+            None => self.usual(folders),
+        };
+        places.iter().map(|path| resolved(path)).collect()
+    }
+
+    /// Outside any inline module the path is seen from the file.
+    fn named(&self, path: &str, folders: [&str; 2]) -> Vec<String> {
+        let folder = self.folders.is_empty().then_some(split(self.file).0);
+        let folders = folder.into_iter().chain(folders);
+        folders.map(|folder| format!("{folder}{path}")).collect()
+    }
+
+    fn usual(&self, folders: [&str; 2]) -> Vec<String> {
+        let places = folders.iter().flat_map(|folder| {
+            let place = |ending: &str| format!("{folder}{}{ending}", self.name);
+            once(place(".rs")).chain(once(place("/mod.rs")))
+        });
+        places.collect()
+    }
 }
 
 /// The file at `path`, seen from the folder of `file`.
@@ -41,7 +72,7 @@ fn split(file: &str) -> (&str, &str) {
 }
 
 /// The path without `.` and `..`.
-fn resolved(path: &str) -> String {
+pub(super) fn resolved(path: &str) -> String {
     let mut folders = Vec::new();
     for part in path.split('/') {
         match part {

@@ -4,6 +4,7 @@ mod cases;
 mod configuration;
 mod errors;
 mod files;
+mod inputs;
 mod not_run;
 mod output;
 mod property;

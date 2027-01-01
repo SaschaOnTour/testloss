@@ -1,6 +1,12 @@
 //! Tests that still stand there but no longer run, and assertions that no longer check anything (INV-13).
 
+mod attributes;
+mod branches;
+mod called;
+mod certain;
+mod collected;
 mod conftest;
+mod crates;
 mod manifest;
 mod python;
 mod rust;

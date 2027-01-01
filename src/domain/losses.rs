@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use contracts::{ensures, requires};
 
-use super::finding::{Count, Finding, Kind, NewHelper, Revision, Unit, all_fell};
-use super::function::{Function, Says};
+use super::finding::{Count, Finding, Kind, NewHelper, Revision, Role, Unit, all_fell};
+use super::function::{Called, Function, Ignored, Says};
 use super::pairing::Pair;
 use super::tables;
 
@@ -20,13 +20,22 @@ pub(super) fn names_what_became_weaker(pair: Pair, losses: &[Finding]) -> bool {
 }
 
 fn names_what_it_is_no_more(Pair { before, after }: Pair, is_named: impl Fn(Kind) -> bool) -> bool {
-    let left_out = |function: &Function| function.ignored.max(function.left_out.ignored);
     let is_no_test = before.is_test && !after.is_test;
-    let is_left_out = before.is_test && left_out(after) > left_out(before);
+    let is_left_out = left_out(after) > left_out(before) || lost_its_call(before, after);
+    let is_left_out = before.is_test && is_left_out;
     let may_return = before.should_panic && !after.should_panic;
     (!is_no_test || is_named(Kind::TestAttributeLost))
         && (!is_left_out || is_named(Kind::TestIgnored))
         && (!may_return || is_named(Kind::ShouldPanicLost))
+}
+
+/// How far the function is left out of a run, be it by a mark or not.
+fn left_out(function: &Function) -> Ignored {
+    function.ignored.max(function.left_out.ignored)
+}
+
+fn lost_its_call(before: &Function, after: &Function) -> bool {
+    before.called == Called::Yes && matches!(after.called, Called::No(_))
 }
 
 fn names_what_it_asserts_no_more(
@@ -56,6 +65,11 @@ pub(crate) fn of_pair(pair: Pair, helpers: &Helpers) -> Vec<Finding> {
     ]
     .into_iter()
     .flatten()
+    .map(|loss| Finding {
+        // A test that lost its attribute was one.
+        role: Some(Role::of(pair.before)),
+        ..loss
+    })
     .collect()
 }
 
@@ -67,6 +81,7 @@ fn on(function: &Function, kind: Kind) -> Finding {
         kind,
         revision: Revision::New,
         language: None,
+        role: Some(Role::of(function)),
         name: Some(function.name.clone()),
         count: None,
         new_helpers: Vec::new(),
@@ -81,13 +96,20 @@ fn attribute_lost(Pair { before, after }: Pair) -> Option<Finding> {
     lost.then(|| on(after, Kind::TestAttributeLost))
 }
 
+/// A test that runs less often than before. Where a condition stands does not matter. But a file may
+/// only seem to be left out, so a mark in one that seemed so before counts as well.
 fn ignored(Pair { before, after }: Pair) -> Option<Finding> {
     let is_marked = after.ignored > before.ignored;
-    let is_left_out = after.left_out.ignored > before.left_out.ignored.max(before.ignored);
-    let because = is_left_out.then(|| after.left_out.because.clone());
-    let is_switched_off = before.is_test && (is_marked || is_left_out);
-    is_switched_off.then(|| Finding {
-        because: because.filter(|_| !is_marked),
+    let was_let_in = after.left_out.ignored < before.left_out.ignored;
+    let runs_less = left_out(after) > left_out(before) || is_marked && !was_let_in;
+    let because = match &after.called {
+        _ if is_marked => None,
+        Called::No(because) if !runs_less => Some(because.clone()),
+        _ => Some(after.left_out.because.clone()),
+    };
+    let is_lost = runs_less || lost_its_call(before, after);
+    (before.is_test && is_lost).then(|| Finding {
+        because,
         ..on(after, Kind::TestIgnored)
     })
 }

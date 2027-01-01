@@ -8,6 +8,7 @@ use crate::domain::finding::{Base, Compared, Counts, Finding, Read, Rename, Repo
 use crate::domain::function::Function;
 use crate::domain::language::Language;
 use crate::domain::source::{self, ByFile, Source};
+use crate::ports::in_use::InUse;
 use crate::ports::path_rules::{PathRules, Unused};
 use crate::ports::repository::{Repository, RepositoryError, Trees};
 use crate::ports::run_rules::RunRules;
@@ -22,8 +23,7 @@ pub(crate) struct Check<'a> {
     /// The rules of a test run, for each language that has some of its own.
     pub(crate) run_rules: &'a [(Language, &'a dyn RunRules)],
     pub(crate) rules: &'a dyn PathRules,
-    /// Where the repository keeps its own configuration, if that is the one in use.
-    pub(crate) settings_file: Option<&'a str>,
+    pub(crate) in_use: &'a InUse,
 }
 
 /// Why there is no report.
@@ -89,7 +89,11 @@ impl Compilation {
             language: Some(language),
             ..finding
         }));
-        self.renamed.extend(comparison.renamed);
+        let renamed = comparison.renamed.into_iter();
+        self.renamed.extend(renamed.map(|rename| Rename {
+            language: Some(language),
+            ..rename
+        }));
     }
 }
 
@@ -172,7 +176,7 @@ impl Check<'_> {
             self.rules.language(path).is_some()
                 || self.rules.is_snapshot(path)
                 || self.rules.is_test_data(path)
-                || self.settings_file == Some(path)
+                || self.in_use.path.as_deref() == Some(path)
                 || self
                     .run_rules
                     .iter()
@@ -184,22 +188,34 @@ impl Check<'_> {
     /// A change that loosens the configuration would otherwise hide its own losses (INV-9).
     /// What it names in vain may be misspelled, and then something was not compared.
     fn notices(&self, trees: &Trees, calls: &BTreeSet<(String, String)>) -> Vec<String> {
-        let changed = |file: &&str| {
-            let settings = Sort::of(trees, |path| path == *file);
-            settings.before != settings.after
-        };
-        let file = self.settings_file.filter(changed);
-        let changed = file.map(|file| format!("{file} is not the one of the older revision"));
         let calls: Vec<_> = calls
             .iter()
             .map(|(f, h)| (f.as_str(), h.as_str()))
             .collect();
         let unused = self.rules.unused(&trees.paths, &calls);
-        changed
+        changed(self.in_use, trees)
             .into_iter()
             .chain(unused.iter().map(in_vain))
             .collect()
     }
+}
+
+/// What is to be said of the configuration, unless it is the one of the older revision.
+fn changed(in_use: &InUse, trees: &Trees) -> Option<String> {
+    let InUse {
+        file,
+        path,
+        content,
+    } = in_use;
+    let Some(path) = path else {
+        return Some(format!(
+            "{file} stands outside the repository or is a link, so it was not compared with the \
+             older revision"
+        ));
+    };
+    let before = trees.before.iter().find(|file| file.path == *path);
+    (before.map(|file| &file.content) != content.as_ref())
+        .then(|| format!("{file} is not the one of the older revision"))
 }
 
 fn in_vain(unused: &Unused) -> String {

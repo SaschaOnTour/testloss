@@ -1,5 +1,6 @@
 //! What snapshots and test data lost.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use contracts::ensures;
@@ -18,7 +19,7 @@ pub(crate) struct File {
 struct Rules {
     deleted: Kind,
     /// The part of a file that matters, so what stands around it may change.
-    part: fn(&[u8]) -> &[u8],
+    part: fn(&[u8]) -> Cow<'_, [u8]>,
     /// The loss of a file that is still there, if any, with its kind.
     changed: fn(&[u8], &[u8]) -> Option<Change>,
 }
@@ -31,23 +32,34 @@ struct Change {
 
 const SNAPSHOTS: Rules = Rules {
     deleted: Kind::SnapshotDeleted,
-    part: snapshot_body,
+    part: snapshot_part,
     changed: other_content,
 };
 
 const DATA: Rules = Rules {
     deleted: Kind::DataDeleted,
-    part: |content| content,
+    part: |content| Cow::Borrowed(content),
     changed: lost_lines,
 };
 
 /// Whether the body of each old snapshot still stands in one of the new ones.
 pub(super) fn all_bodies_stand(before: &[&File], after: &[&File]) -> bool {
     let bodies = |files: &[&File]| -> BTreeSet<Vec<u8>> {
-        let bodies = files.iter().map(|file| snapshot_body(&file.content));
-        bodies.map(<[u8]>::to_vec).collect()
+        let bodies = files.iter().map(|file| snapshot_part(&file.content));
+        bodies.map(Cow::into_owned).collect()
     };
     bodies(before).is_subset(&bodies(after))
+}
+
+/// Whether each line of the old texts still stands in one of the new ones.
+pub(super) fn all_lines_stand(before: &[&File], after: &[&File]) -> bool {
+    let lines = |files: &[&File]| -> BTreeSet<Vec<u8>> {
+        let texts = files.iter().filter(|file| !file.content.contains(&0));
+        let lines = texts.flat_map(|file| file.content.split(|byte| *byte == b'\n'));
+        let lines = lines.map(|line| line.strip_suffix(b"\r").unwrap_or(line).to_vec());
+        lines.filter(|line| !line.is_empty()).collect()
+    };
+    lines(before).is_subset(&lines(after))
 }
 
 /// The snapshots that are gone or say something else.
@@ -57,6 +69,7 @@ pub(crate) fn snapshots(before: &[&File], after: &[&File]) -> Vec<Finding> {
 }
 
 /// The test data that is gone, and the text files that lost lines.
+#[ensures(!ret.is_empty() || all_lines_stand(before, after))]
 pub(crate) fn data(before: &[&File], after: &[&File]) -> Vec<Finding> {
     losses(before, after, &DATA)
 }
@@ -93,7 +106,7 @@ fn by_path<'a>(files: &[&'a File]) -> BTreeMap<&'a str, &'a File> {
 
 fn changed(old: &File, file: &File, rules: &Rules) -> Option<Finding> {
     let Change { kind, count } =
-        (rules.changed)((rules.part)(&old.content), (rules.part)(&file.content))?;
+        (rules.changed)(&(rules.part)(&old.content), &(rules.part)(&file.content))?;
     Some(Finding {
         count,
         ..on(old, kind, Revision::New)
@@ -116,6 +129,7 @@ fn on(file: &File, kind: Kind, revision: Revision) -> Finding {
         kind,
         revision,
         language: None,
+        role: None,
         name: None,
         count: None,
         new_helpers: Vec::new(),
@@ -128,20 +142,74 @@ fn on(file: &File, kind: Kind, revision: Revision) -> Finding {
 const RULE: &[u8] = b"---\n";
 const END: &[u8] = b"\n---\n";
 
+/// What insta writes into a header, the names of its older versions included.
+const KEYS: [&[u8]; 10] = [
+    b"source:",
+    b"assertion_line:",
+    b"description:",
+    b"expression:",
+    b"info:",
+    b"input_file:",
+    b"snapshot_kind:",
+    b"extension:",
+    b"created:",
+    b"creator:",
+];
+
 /// Whether `cut` may be cut off a snapshot: nothing, or a header from its first line to its last.
 pub(super) fn is_header(cut: &[u8]) -> bool {
-    cut.is_empty() || cut.starts_with(RULE) && cut.ends_with(END)
+    let within = cut.strip_prefix(RULE);
+    let within = within.and_then(|rest| rest.strip_suffix(END));
+    cut.is_empty() || within.is_some_and(is_from_insta)
+}
+
+/// Whether each entry between the two lines has a name that insta gives. A line that is set in
+/// belongs to the entry above it.
+fn is_from_insta(within: &[u8]) -> bool {
+    let is_known = |line: &[u8]| KEYS.iter().any(|key| line.starts_with(key));
+    let mut lines = within.split(|byte| *byte == b'\n');
+    let is_part = |line: &[u8]| matches!(line, [] | [b' ' | b'-', ..]);
+    lines.next().is_some_and(is_known) && lines.all(|line| is_part(line) || is_known(line))
+}
+
+/// What a snapshot says: its body, in which Windows may have ended the lines in its own way. `insta`
+/// takes no notice of that either.
+#[ensures(is_binary(content) || content.windows(3).any(|signs| signs == b"\r\r\n") || !ret.windows(2).any(|signs| signs == b"\r\n"))]
+#[ensures(content.contains(&b'\r') && !is_binary(content) || *ret == *snapshot_body(content))]
+fn snapshot_part(content: &[u8]) -> Cow<'_, [u8]> {
+    if is_binary(content) {
+        return Cow::Borrowed(snapshot_body(content));
+    }
+    let lines: Vec<_> = content
+        .split(|byte| *byte == b'\n')
+        .map(without_return)
+        .collect();
+    Cow::Owned(snapshot_body(&lines.join(&b'\n')).to_vec())
+}
+
+fn without_return(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// A zero byte says that a file is no text. That is how `git` tells the two apart.
+fn is_binary(content: &[u8]) -> bool {
+    content.contains(&0)
 }
 
 /// The snapshot without the header insta writes, which names the test's file and line.
 #[ensures(content.strip_suffix(ret).is_some_and(is_header))]
 pub(super) fn snapshot_body(content: &[u8]) -> &[u8] {
-    let header = content.strip_prefix(RULE);
-    let end = header.and_then(|rest| position(rest, END));
-    match (header, end) {
-        (Some(rest), Some(end)) => &rest[end + END.len()..],
-        _ => content,
-    }
+    let parts = split_header(content).filter(|(header, _)| is_from_insta(header));
+    parts.map_or(content, |(_, body)| body)
+}
+
+/// What stands between a first line of `---` and the next one, and what follows that.
+#[ensures(ret.is_none_or(|(header, body)| header.len() + body.len() + RULE.len() + END.len() == content.len()))]
+#[ensures(ret.is_none_or(|(_, body)| content.starts_with(RULE) && content.ends_with(body)))]
+pub(super) fn split_header(content: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = content.strip_prefix(RULE)?;
+    let end = position(rest, END)?;
+    Some((&rest[..end], &rest[end + END.len()..]))
 }
 
 fn position(content: &[u8], wanted: &[u8]) -> Option<usize> {
@@ -155,19 +223,26 @@ fn other_content(before: &[u8], after: &[u8]) -> Option<Change> {
     })
 }
 
-/// The lines of a text file that no longer stand in it. One that moved within it is still there,
-/// and a new line makes up for none that is gone.
+/// The lines of a file that no longer stand in it. One that moved within it is still there, and a new
+/// line makes up for none that is gone. A binary file has no lines.
 fn lost_lines(before: &[u8], after: &[u8]) -> Option<Change> {
-    let old = std::str::from_utf8(before).ok()?;
-    let new = String::from_utf8_lossy(after);
-    let old_lines: Multiset = old.lines().collect();
+    let old_lines: Multiset<_> = lines(before)?.collect();
+    let new_lines = lines(after).into_iter().flatten().collect();
     let count = Count {
         unit: Unit::Lines,
         before: old_lines.len(),
-        after: old_lines.shared(&new.lines().collect()),
+        after: old_lines.shared(&new_lines),
     };
     count.fell().then_some(Change {
         kind: Kind::DataShortened,
         count: Some(count),
     })
+}
+
+/// The lines, in whatever encoding they are, if this is a text.
+fn lines(content: &[u8]) -> Option<impl Iterator<Item = &[u8]>> {
+    let whole = content.strip_suffix(b"\n").unwrap_or(content);
+    let lines = whole.split(|byte| *byte == b'\n');
+    let lines = lines.map(without_return);
+    (!is_binary(content)).then(|| lines.filter(move |_| !content.is_empty()))
 }

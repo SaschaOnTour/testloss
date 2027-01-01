@@ -1,18 +1,20 @@
 //! The comparison of all functions of two trees.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ptr;
 
 use contracts::ensures;
 
-use super::finding::{Finding, Rename, Sizes};
+use super::finding::{Finding, Kind, Rename, Role, Sizes};
 use super::function::Function;
 use super::losses;
-use super::pairing::{Pair, pair};
+use super::multiset::Multiset;
+use super::pairing::{Pair, pair, related};
 use super::renames;
 use super::successors::Successors;
 
 /// What became of the tests and helpers of the older tree.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Comparison {
     /// The functions that are tests or hold assertions.
     pub(crate) functions: Sizes,
@@ -34,6 +36,7 @@ struct Fates<'a> {
     same_name: Vec<Pair<'a>>,
     renamed: Vec<Pair<'a>>,
     gone: Vec<&'a Function>,
+    /// Those that no function of the same name and kind stands for.
     new: Vec<&'a Function>,
 }
 
@@ -51,19 +54,23 @@ fn checks_before(names: &BTreeMap<&str, Namesakes>) -> usize {
     before.filter(|function| function.is_check()).count()
 }
 
-/// Whether each check whose name is nowhere any more has vanished or is renamed, and so is
-/// reported (INV-1).
+/// Whether of each name as many checks have vanished or are renamed, and so are reported, as there
+/// are fewer functions of that name than there were checks (INV-1).
 pub(super) fn accounts_for_all_gone(
     before: &[Function],
     after: &[Function],
     result: &Comparison,
 ) -> bool {
-    let still_there: BTreeSet<_> = after.iter().map(|f| &f.name).collect();
-    let vanished = result.findings.iter().filter_map(|f| f.name.as_ref());
-    let renamed = result.renamed.iter().map(|rename| &rename.from.name);
-    let reported: BTreeSet<_> = vanished.chain(renamed).collect();
-    let mut checks = before.iter().filter(|f| f.is_check()).map(|f| &f.name);
-    checks.all(|name| still_there.contains(name) || reported.contains(name))
+    let is_gone =
+        |finding: &&Finding| matches!(finding.kind, Kind::TestVanished | Kind::HelperVanished);
+    let vanished = result.findings.iter().filter(is_gone);
+    let vanished = vanished.filter_map(|finding| finding.name.as_deref());
+    let renamed = result.renamed.iter().map(|rename| &*rename.from.name);
+    let still_there = after.iter().map(|function| &*function.name);
+    let accounted: Multiset<_> = vanished.chain(renamed).chain(still_there).collect();
+    let checks = before.iter().filter(|function| function.is_check());
+    let checks: Multiset<_> = checks.map(|function| &*function.name).collect();
+    checks.shared(&accounted) == checks.len()
 }
 
 /// Compares the functions of the older tree with those of the working tree (INV-2, INV-5).
@@ -106,6 +113,7 @@ fn by_name<'a>(before: &'a [Function], after: &'a [Function]) -> BTreeMap<&'a st
     names
 }
 
+#[ensures(ret.len() == functions.len() && ret.is_sorted_by_key(|function| &function.place))]
 fn in_order(functions: &[Function]) -> Vec<&Function> {
     let mut sorted: Vec<_> = functions.iter().collect();
     sorted.sort_by_key(|f| &f.place);
@@ -114,28 +122,38 @@ fn in_order(functions: &[Function]) -> Vec<&Function> {
 
 /// The fates of the tests and of all other functions. No check of the older tree is dropped on the
 /// way (INV-1).
+///
+/// A function can change sides: a test may have lost its attribute, and a helper gained one. Where the
+/// two are related that is certain. Where they only have the name in common, a rename goes before.
 #[ensures(ret.0.checks_before() + ret.1.checks_before() == checks_before(names))]
+#[ensures([&ret.0, &ret.1].iter().all(|fates| renames::nobody_is_overlooked(&fates.gone, &fates.renamed, &checks(fates.new.iter().copied()))))]
 fn fates<'a>(names: &BTreeMap<&str, Namesakes<'a>>) -> (Fates<'a>, Fates<'a>) {
     let mut tests = Fates::default();
     let mut others = Fates::default();
     for namesakes in names.values() {
         pair_namesakes(namesakes, &mut tests, &mut others);
     }
-    others.gone.retain(|function| function.is_check());
     look_for_renames(&mut tests);
     look_for_renames(&mut others);
+    pair_by_name_alone(&mut tests, &others);
+    pair_by_name_alone(&mut others, &tests);
     (tests, others)
 }
 
-/// Tests are paired with tests first. A test left over may then be a function that lost its
-/// attribute, and a helper left over a function that gained one.
 fn pair_namesakes<'a>(names: &Namesakes<'a>, tests: &mut Fates<'a>, others: &mut Fates<'a>) {
     let (tests_before, others_before) = split(&names.before);
     let (tests_after, others_after) = split(&names.after);
     let kept = pair(&tests_before, &tests_after);
     let kept_others = pair(&others_before, &others_after);
-    let lost_attribute = pair(&kept.only_before, &kept_others.only_after);
-    let gained_attribute = pair(&kept_others.only_before, &kept.only_after);
+    // A function that checked nothing has nothing to lose, so it takes no new test for itself.
+    let helpers = checks(kept_others.only_before);
+    let lost_attribute = related(&kept.only_before, &kept_others.only_after);
+    let gained_attribute = related(&helpers, &kept.only_after);
+    // What such a function checks by now is new, though its name is not.
+    let began_to_check = kept_others.pairs.iter();
+    let began_to_check = began_to_check.filter(|pair| !pair.before.is_check());
+    others.new.extend(began_to_check.map(|pair| pair.after));
+    others.new.extend(lost_attribute.only_after);
     tests.same_name.extend(kept.pairs);
     tests.same_name.extend(lost_attribute.pairs);
     tests.gone.extend(lost_attribute.only_before);
@@ -143,7 +161,34 @@ fn pair_namesakes<'a>(names: &Namesakes<'a>, tests: &mut Fates<'a>, others: &mut
     others.same_name.extend(kept_others.pairs);
     others.same_name.extend(gained_attribute.pairs);
     others.gone.extend(gained_attribute.only_before);
-    others.new.extend(lost_attribute.only_after);
+}
+
+/// Pairs what is still gone with the new ones on the other side that have its name and are no rename.
+fn pair_by_name_alone<'a>(fates: &mut Fates<'a>, others: &Fates<'a>) {
+    let taken = others.same_name.iter().chain(&others.renamed);
+    let taken: BTreeSet<_> = taken.map(|pair| ptr::from_ref(pair.after)).collect();
+    let new = others.new.iter().copied();
+    let free = new.filter(|function| !taken.contains(&ptr::from_ref(*function)));
+    let mut names: BTreeMap<&str, Namesakes> = BTreeMap::new();
+    for function in std::mem::take(&mut fates.gone) {
+        names
+            .entry(&function.name)
+            .or_default()
+            .before
+            .push(function);
+    }
+    for function in free {
+        names
+            .entry(&function.name)
+            .or_default()
+            .after
+            .push(function);
+    }
+    for Namesakes { before, after } in names.into_values() {
+        let pairing = pair(&before, &after);
+        fates.same_name.extend(pairing.pairs);
+        fates.gone.extend(pairing.only_before);
+    }
 }
 
 /// The tests and the other functions.
@@ -151,8 +196,13 @@ fn split<'a>(functions: &[&'a Function]) -> (Vec<&'a Function>, Vec<&'a Function
     functions.iter().partition(|function| function.is_test)
 }
 
+fn checks<'a>(functions: impl IntoIterator<Item = &'a Function>) -> Vec<&'a Function> {
+    let functions = functions.into_iter();
+    functions.filter(|function| function.is_check()).collect()
+}
+
 fn look_for_renames(fates: &mut Fates) {
-    let renames = renames::find(&fates.gone, &fates.new);
+    let renames = renames::find(&fates.gone, &checks(fates.new.iter().copied()));
     fates.renamed = renames.pairs;
     fates.gone = renames.gone;
 }
@@ -199,6 +249,8 @@ fn count(functions: &[Function], counts: fn(&Function) -> bool) -> usize {
 
 fn rename(pair: &Pair) -> Rename {
     Rename {
+        language: None,
+        role: Role::of(pair.before),
         from: pair.before.into(),
         to: pair.after.into(),
     }

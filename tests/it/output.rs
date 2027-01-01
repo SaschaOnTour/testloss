@@ -55,3 +55,29 @@ fn the_help_names_the_exit_codes() {
     assert_eq!(run.code, 0);
     insta::assert_snapshot!(run.stdout);
 }
+
+#[test]
+fn a_report_says_whether_it_is_about_a_test_or_a_helper() {
+    let helper = |name: &str, body: &str| format!("fn {name}() {{ {body} }}\n");
+    let old = [
+        helper("a", "assert!(x); assert!(y);"),
+        helper("b", "assert!(z);"),
+    ]
+    .concat();
+    let new = [helper("a", "assert!(x);"), helper("c", "assert!(z);")].concat();
+    let repo = Repo::changed(&[("src/lib.rs", &old)], &[("src/lib.rs", &new)]);
+    let text = repo.run(&["--base", "HEAD"]).stdout;
+    assert!(
+        text.contains("  a (helper): fewer assertions, 2 → 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("  b (helper) → c (src/lib.rs:2)\n"), "{text}");
+    let json = repo.run(&["--base", "HEAD", "--format", "json"]).stdout;
+    let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(report["findings"][0]["role"], "helper");
+    let renamed = &report["renamed"][0];
+    assert_eq!(
+        (&renamed["role"], &renamed["language"]),
+        (&"helper".into(), &"rust".into())
+    );
+}

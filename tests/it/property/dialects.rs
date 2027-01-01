@@ -6,6 +6,8 @@ pub(super) const SETTINGS: &str = "[shell.helpers]\n\"cases/*.sh\" = [\"run\"]\n
 
 pub(super) const RUST: Dialect = Dialect {
     files: ["crates/a/src/lib.rs", "crates/b/src/lib.rs", "tests/all.rs"],
+    plain_file: "plain.rs",
+    plain: |name| format!("fn {name}() {{ g(); }}\n"),
     // The last row that is taken out leaves no table to compare.
     fates: |test, fate| !matches!(fate, Fate::WithFewerCases) || test.cases > 1,
     shown: |test| test.name.clone(),
@@ -15,6 +17,8 @@ pub(super) const RUST: Dialect = Dialect {
 
 pub(super) const PYTHON: Dialect = Dialect {
     files: ["test_a.py", "deep/test_b.py", "deep/c_test.py"],
+    plain_file: "test_plain.py",
+    plain: |name| format!("def {name}():\n    g()\n"),
     fates: |_, fate| {
         let only_in_rust = matches!(
             fate,
@@ -29,6 +33,8 @@ pub(super) const PYTHON: Dialect = Dialect {
 
 pub(super) const BATS: Dialect = Dialect {
     files: ["a.bats", "deep/b.bats", "deep/c.bats"],
+    plain_file: "plain.bats",
+    plain: |name| format!("{name}() {{ g; }}\n"),
     fates: |test, fate| match fate {
         // Two of a name in one file differ in their assertions only, so one has to be left.
         Fate::Shortened => test.assertions.len() > 1,
@@ -42,6 +48,8 @@ pub(super) const BATS: Dialect = Dialect {
 
 pub(super) const CALLS: Dialect = Dialect {
     files: ["cases/a.sh", "cases/b.sh", "cases/c.sh"],
+    plain_file: "cases/plain.sh",
+    plain: |name| format!("{name}() {{ g; }}\n"),
     fates: |_, fate| matches!(fate, Fate::Kept | Fate::Moved | Fate::Deleted),
     shown: |test| format!("run {} \"a; b\" $'\\''", test.name),
     has_bodies: false,

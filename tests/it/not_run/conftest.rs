@@ -26,6 +26,7 @@ fn a_file_that_conftest_leaves_out_does_not_run() {
             "collect_ignore_glob = ['?est_a.py*']",
             "collect_ignore = ['test_a.py']\nif x:\n    collect_ignore += ['test_a.py']",
             "collect_ignore_glob = ['tes?_a.*']",
+            "collect_ignore = ['./test_a.py']",
         ],
         &["test_ignored test_a deep/test_a.py:1 new"],
         |conftest| with(conftest),
@@ -43,6 +44,10 @@ fn a_file_that_conftest_leaves_out_does_not_run() {
         &NONE,
         |conftest| with(conftest),
     );
+}
+
+#[test]
+fn a_folder_that_conftest_leaves_out_does_not_run() {
     let above = changed(
         &[("deep/er/test_a.py", TEST), ("deep/conftest.py", "")],
         &[
@@ -51,6 +56,26 @@ fn a_file_that_conftest_leaves_out_does_not_run() {
         ],
     );
     assert_eq!(above, ["test_ignored test_a deep/er/test_a.py:1 new"]);
+    let with = |conftest: &str| {
+        let files = |conftest| [("deep/er/test_a.py", TEST), ("deep/conftest.py", conftest)];
+        changed(&files(""), &files(conftest))
+    };
+    for folder in ["er/", "./er", "./er//"] {
+        let conftest = format!("collect_ignore = ['{folder}']");
+        assert_eq!(with(&conftest), above, "{folder}");
+    }
+    for pattern in [
+        "er", "er/", "./er/*", "e?", "[e]r", "[!x]r/*", "[a-f]r", "[xa-e-]r", "e[]r]", "*a.py",
+    ] {
+        let conftest = format!("collect_ignore_glob = ['{pattern}']");
+        assert_eq!(with(&conftest), above, "{pattern}");
+    }
+    for pattern in [
+        "r", "deep", "er/x", "[x]r", "[!e]r", "[a-d]r", "[f-z]r", "[er", "e[!r]", "[]r",
+    ] {
+        let conftest = format!("collect_ignore_glob = ['{pattern}']");
+        assert_eq!(with(&conftest), NONE, "{pattern}");
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! The project's configuration file.
 
+mod origin;
 mod patterns;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,7 @@ use patterns::Patterns;
 use serde::Deserialize;
 
 use crate::domain::language::Language;
+use crate::ports::in_use::InUse;
 use crate::ports::path_rules::{Call, HelperNames, PathRules, Unused};
 
 /// The file read when none is named.
@@ -101,20 +103,25 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
-    /// The configuration in `file`.
-    pub(crate) fn load(file: &Path) -> Result<Self, SettingsError> {
+    /// The configuration in `file`, for the repository at `root`.
+    pub(crate) fn load(file: &Path, root: &Path) -> Result<(Self, InUse), SettingsError> {
         let text = fs::read_to_string(file).map_err(|cause| SettingsError::Unreadable {
             file: file.to_owned(),
             cause,
         })?;
-        Self::parse(file, &text)
+        let settings = Self::parse(file, &text)?;
+        Ok((settings, origin::in_use(file, root, Some(&text))))
     }
 
     /// The configuration in the project's own file, or the defaults if it has none.
-    pub(crate) fn load_default(root: &Path) -> Result<Self, SettingsError> {
-        match Self::load(&root.join(DEFAULT_FILE)) {
-            Err(SettingsError::Unreadable { cause, .. }) if cause.kind() == ErrorKind::NotFound => {
-                Ok(Self::default())
+    pub(crate) fn load_default(root: &Path) -> Result<(Self, InUse), SettingsError> {
+        let file = root.join(DEFAULT_FILE);
+        match Self::load(&file, root) {
+            // A link that leads nowhere is there, and was meant to say something.
+            Err(SettingsError::Unreadable { cause, .. })
+                if cause.kind() == ErrorKind::NotFound && file.symlink_metadata().is_err() =>
+            {
+                Ok((Self::default(), origin::in_use(&file, root, None)))
             }
             loaded => loaded,
         }
@@ -197,19 +204,17 @@ impl PathRules for Settings {
     }
 
     fn is_snapshot(&self, path: &str) -> bool {
-        has_extension(path, "snap")
+        has_extension(path, "snap") && !self.is_excluded(path)
     }
 
     fn is_test_data(&self, path: &str) -> bool {
-        self.test_data.matches(path)
+        self.test_data.matches(path) && !self.is_excluded(path)
     }
 
     fn unused(&self, paths: &[String], calls: &[Call]) -> Vec<Unused> {
         let patterns = self.patterns().flat_map(|patterns| patterns.unused(paths));
-        // Where the pattern fits no file, its helpers say nothing more.
-        let in_use = self.helpers.iter();
-        let in_use = in_use.filter(|helpers| helpers.files.unused(paths).next().is_none());
-        let helpers = in_use.flat_map(|helpers| helpers.unused(calls));
+        let helpers = self.helpers.iter();
+        let helpers = helpers.flat_map(|helpers| helpers.unused(calls));
         patterns.map(Unused::Pattern).chain(helpers).collect()
     }
 }

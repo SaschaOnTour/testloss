@@ -1,6 +1,7 @@
 //! Tests written in Python.
 
 mod marks;
+mod scopes;
 
 use crate::support::{Files, Repo};
 

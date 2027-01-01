@@ -10,7 +10,7 @@ authors = ["Sascha"]
 keywords = ["testing", "review", "assertions", "regression", "ci"]
 categories = ["development-tools::testing", "command-line-utilities"]
 readme = "README.md"
-include = ["/src/**", "!/src/**/tests/**", "!/src/**/proofs.rs", "!/src/fuzzing/**", "/README.md", "/CHANGELOG.md", "/LICENSE"]
+include = ["/src/**", "/tests/**", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 
 [dependencies]
 contracts = "0.6.11"

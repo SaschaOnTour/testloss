@@ -1,8 +1,8 @@
 # What must always hold
 
-Each rule comes from the build order (`AUFTRAG.md`, `NACHTRAG.md`, `NACHTRAG-2.md`) or from the owner's later word, and not from the
-code. Its ID stands at the code that keeps it and at a test that would fail without it; `scripts/check_docs.py`
-sees to both.
+Each rule comes from the build order (`AUFTRAG.md`, `NACHTRAG.md`, `NACHTRAG-2.md`) or from the owner's
+later word, and not from the code. Its ID stands at the code that keeps it and at a test that would
+fail without it; `scripts/check_docs.py` sees to both.
 
 "Check" means a function that is a test or holds an assertion.
 
@@ -31,10 +31,16 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 
 | Function | Requires | Ensures | Rule |
 |---|---|---|---|
-| `compare::compare` | | equal trees give no finding and no rename; a check whose name is gone is reported | INV-1, INV-5 |
-| `compare::fates` | | each old check has one fate | INV-1 |
-| `pairing::pair` | | nobody is dropped or doubled; somebody is left over on one side at most | INV-1 |
-| `renames::find` | | renamed and gone make up the vanished; the new one holds each assertion of the old one | INV-1, INV-11 |
+| `choice::all` | | certain to hold if and only if each part is, and certain not to if and only if one part is | INV-13 |
+| `choice::any` | | the same with one and each the other way round | INV-13 |
+| `choice::branches` | | one answer for each branch; a body is left out at least as far as its condition; one body at most always runs | INV-13 |
+| `choice::always_leaves` | as many conditions as branches | only if a branch is always taken and one of them leaves | INV-13 |
+| `compare::compare` | | equal trees give no finding and no rename; of each name as many checks are reported as gone as there are fewer functions | INV-1, INV-5 |
+| `compare::fates` | | each old check has one fate; none is called gone that stands in a free new one under another name | INV-1 |
+| `compare::in_order` | | nobody is dropped; sorted by place | INV-3 |
+| `pairing::pair` | | nobody is dropped or doubled; somebody is left over on one side at most; as many as can be are paired with their own body | INV-1 |
+| `pairing::related` | | nobody is dropped or doubled; each two have the same body or share an assertion, and no two that are left do | INV-1 |
+| `renames::find` | | renamed and gone make up the vanished; the new one holds each assertion of the old one, and as often as all it stands for do together; none that is called gone has its body or all its assertions in a new one that no rename names | INV-1, INV-11 |
 | `Successors::of` | | the call that is named is not the vanished one itself | INV-2 |
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
@@ -42,9 +48,16 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `source::taken_in` | | each root is taken in, and so is what a file of the result takes in, at least as well as it stands there | INV-13 |
 | `files::losses` | | no more findings than old files, and one for each if none is left; counts fall | INV-2, INV-12 |
 | `files::snapshots` | | nothing is reported only if each body still stands somewhere | INV-2 |
-| `files::snapshot_body` | | the end of the file; only a whole header is cut off | INV-9 |
+| `files::snapshot_part` | | no line of a text ends as on Windows; where none did it is the body | INV-2 |
+| `files::data` | | nothing is reported only if each line still stands somewhere | INV-2 |
+| `files::snapshot_body` | | the end of the file; only a whole header is cut off, and only one that insta wrote | INV-9 |
+| `files::split_header` | | what is split and the two lines around it are the whole file; the file begins with such a line and ends with the rest | INV-9 |
+| `Multiset::contain` | | only if all of them have a counterpart | INV-11 |
+| `matching::matched` | | each place goes to one, who wished for it; whoever gets none wished for no free one | INV-11 |
+| `Multiset::take_out` | | of each as many fewer as were to go, and no more than were there | INV-11 |
 | `Multiset::shared` | | not more than either side holds | INV-11 |
 | `Multiset::remove` | | whether there was one; one less if so, otherwise none | INV-11 |
+| `Role::of` | | a test is called one, and nothing else is | INV-9 |
 | `Counts::of` | | the counts add up to the findings, and so do those of each language | INV-9 |
 | `LeftOut::or_worse` | | nothing is better than the worse of the two | INV-13 |
 | `source::functions` | | no function is dropped, and none runs in a file that does not | INV-1, INV-13 |
@@ -62,18 +75,23 @@ results.
 | `compare::accounts_for_all_gone` | Asked by a contract. |
 | `Count::fell` | Asked by a contract. |
 | `files::all_bodies_stand` | Asked by a contract. |
+| `files::all_lines_stand` | Asked by a contract. |
+| `renames::nobody_is_overlooked` | Asked by a contract. |
 | `files::is_header` | Asked by a contract. |
 | `finding::adds_up` | Asked by a contract. |
 | `finding::all_fell` | Asked by a contract. |
 | `losses::names_what_became_weaker` | Asked by a contract. |
+| `Multiset::counts` | Hands out what is there and decides nothing. |
 | `Multiset::holds` | Asked by a contract. |
 | `Multiset::len` | Asked by a contract. |
 | `renames::holds_all_assertions` | Asked by a contract. |
+| `matching::nobody_stands_before_a_free_place` | Asked by a contract. |
+| `renames::none_is_claimed_twice` | Asked by a contract. |
 | `source::is_complete` | Asked by a contract. |
-| `files::data` | Hands over to `files::losses`, which has one. |
 | `Function::is_check` | One expression, which a contract could only repeat. |
 | `Function::saying` | One expression, which a contract could only repeat. |
 | `LeftOut::always` | Builds a value and decides nothing. |
 | `losses::vanished_helper` | Builds a value and decides nothing. |
+| `pairing::is_related` | Asked by a contract. |
 | `pairing::texts` | One expression, which a contract could only repeat. |
 | `Successors::among` | Only collects what `Successors::of` looks up, which has one. |

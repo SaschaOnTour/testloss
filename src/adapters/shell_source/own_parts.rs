@@ -33,6 +33,11 @@ impl OwnParts {
     }
 }
 
+/// Whether a later command can read what this one writes.
+pub(super) fn writes_a_file(command: &SimpleCommand) -> bool {
+    redirects(command).any(|redirect| written(redirect).is_some())
+}
+
 fn written(redirect: &IoRedirect) -> Option<&str> {
     use IoFileRedirectKind::{Append, Clobber, Write};
     match redirect {

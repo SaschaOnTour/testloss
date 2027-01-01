@@ -67,13 +67,13 @@ fn a_pattern_without_a_slash_fits_in_every_folder() {
 }
 
 #[test]
-fn every_pattern_that_fits_no_file_is_pointed_out_in_order() {
+fn every_pattern_and_helper_that_is_named_in_vain_is_pointed_out_in_order() {
     let settings = "exclude = [\"a\"]\ntest_data = [\"b\", \"testloss.toml\"]\n\
         python.files = [\"c\"]\nshell.files = [\"d\"]\nshell.helpers.e = [\"f\"]\n";
     let run = Repo::new(&[("testloss.toml", settings)]).run(&["--base", "HEAD"]);
     let notes = run.stdout.lines().filter(|line| line.starts_with("note"));
     let patterns: Vec<_> = notes.filter_map(|note| note.split(' ').nth(4)).collect();
-    assert_eq!(patterns, ["a", "b", "c", "d", "e"]);
+    assert_eq!(patterns, ["a", "b", "c", "d", "e", "f"]);
 }
 
 #[test]

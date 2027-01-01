@@ -1,6 +1,6 @@
 //! What keeps a Rust test or its assertions from running, within its file.
 
-use super::{NONE, each, edited, reasons};
+use super::{NONE, changed, each, edited, reasons};
 
 const TEST: &str = "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n";
 
@@ -190,4 +190,75 @@ fn the_report_says_that_an_assertion_is_there_but_idle() {
 #[test]
 fn only_the_attributes_at_its_beginning_hold_for_a_file() {
     assert_eq!(after(&format!("some![cfg(false)]; {TEST}")), NONE);
+}
+
+#[test]
+fn a_test_in_another_function_does_not_run() {
+    let b = "#[test]\nfn b() { assert!(y); }\n";
+    let old = format!("#[test]\nfn a() {{ assert!(x); }}\n{b}");
+    let new = format!("#[test]\nfn a() {{ assert!(x);\n{b}}}\n");
+    assert_eq!(edited("a.rs", &old, &new), ["test_ignored b a.rs:4 new"]);
+    assert_eq!(
+        reasons(&[("a.rs", &old)], &[("a.rs", &new)]),
+        ["it stands in a function, where no test run looks"]
+    );
+}
+
+/// Where a condition stands is no loss, only how often it holds.
+#[test]
+fn a_condition_that_only_moves_takes_nothing_away() {
+    let package = ("Cargo.toml", "[package]\nname = \"x\"\n");
+    let test = "#[test]\nfn a() {\n    assert!(x);\n}\n";
+    let compared = |before: (&str, &str), after: (&str, &str)| {
+        let [old, new] = [before.1, after.1].map(|head| format!("{head}{test}"));
+        changed(
+            &[package, ("src/lib.rs", before.0), ("src/u.rs", &old)],
+            &[package, ("src/lib.rs", after.0), ("src/u.rs", &new)],
+        )
+    };
+    for cfg in ["unix", "feature = \"net\"", "any()"] {
+        let (at_mod, in_file) = (format!("#[cfg({cfg})] mod u;"), format!("#![cfg({cfg})]\n"));
+        assert_eq!(compared((&at_mod, ""), ("mod u;", &in_file)), NONE, "{cfg}");
+        assert_eq!(compared(("mod u;", &in_file), (&at_mod, "")), NONE, "{cfg}");
+    }
+    assert_eq!(
+        compared(("#[cfg(unix)] mod u;", ""), ("mod u;", "#![cfg(any())]\n")).len(),
+        1
+    );
+}
+
+#[test]
+fn of_cfg_if_each_branch_has_its_own_condition() {
+    let a = "#[test]\nfn a() { assert!(x); }\n";
+    for (source, is_off) in [
+        (
+            format!("cfg_if! {{ if #[cfg(test)] {{ }} else {{\n{a}}} }}"),
+            true,
+        ),
+        (
+            format!("cfg_if! {{ if #[cfg(unix)] {{\n{a}}} else {{ }} }}"),
+            true,
+        ),
+        (
+            format!("cfg_if! {{ if #[cfg(unix)] {{ }} else {{\n{a}}} }}"),
+            true,
+        ),
+        (
+            format!("cfg_if! {{ if #[cfg(not(test))] {{ }} else {{\n{a}}} }}"),
+            false,
+        ),
+        (
+            format!("cfg_if! {{ if #[cfg(test)] {{\n{a}}} else {{ }} }}"),
+            false,
+        ),
+        (
+            format!("cfg_if! {{ if #[cfg(any())] {{ }} else if #[cfg(test)] {{\n{a}}} }}"),
+            false,
+        ),
+    ] {
+        let found = edited("a.rs", a, &source);
+        let kinds: Vec<_> = found.iter().filter_map(|f| f.split(' ').next()).collect();
+        let expected = is_off.then_some("test_ignored");
+        assert_eq!(kinds, Vec::from_iter(expected), "{source}");
+    }
 }

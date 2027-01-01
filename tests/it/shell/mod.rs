@@ -1,6 +1,7 @@
 //! Tests written in shell.
 
 mod bats;
+mod substitutions;
 
 use crate::support::Repo;
 

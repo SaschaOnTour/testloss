@@ -30,6 +30,32 @@ fn every_kind_of_test_attribute_is_known() {
     assert_eq!(read(source), tests);
 }
 
+/// The name of an assertion also names other things.
+#[test]
+fn only_a_call_is_an_assertion() {
+    let asserted = |statement: &str| read(&format!("fn helper() {{ {statement} }}"));
+    for call in [
+        "assert_valid(1);",
+        "assert_valid::<A>(1);",
+        "assert_valid::<fn(A) -> B>(1);",
+        "a::assert_valid(1);",
+    ] {
+        assert_eq!(asserted(call), ["helper 1->0 assertions"], "{call}");
+    }
+    for no_call in [
+        "assert_valid[0];",
+        "assert_valid { a: 1 };",
+        "S { assert_valid: f(1) };",
+        "assert_valid::f(1);",
+        "assert_valid::<A>::f;",
+        "let assert_valid = (1);",
+        "let assert_valid: Vec<A> = (1);",
+        "a < assert_valid && b > (1);",
+    ] {
+        assert_eq!(asserted(no_call), [""; 0], "{no_call}");
+    }
+}
+
 #[test]
 fn functions_in_proptest_are_tests() {
     let source = "proptest! {

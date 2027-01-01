@@ -5,10 +5,11 @@
 use std::slice;
 
 use super::assertion;
+use crate::domain::choice::{all, always_leaves, any, branches};
 use crate::domain::compare::compare;
 use crate::domain::files::{File, data, snapshot_body, snapshots};
 use crate::domain::finding::Counts;
-use crate::domain::function::{Function, Ignored, LeftOut, Place, Says};
+use crate::domain::function::{Called, Function, Ignored, LeftOut, Place, Says};
 use crate::domain::language::Language;
 use crate::domain::multiset::Multiset;
 use crate::domain::source::{ByFile, Part, Source, functions, taken_in};
@@ -16,7 +17,7 @@ use crate::domain::source::{ByFile, Part, Source, functions, taken_in};
 const WAYS: [Ignored; 3] = [Ignored::Never, Ignored::Sometimes, Ignored::Always];
 
 /// Every list of up to `longest` of the `items`, the empty one included.
-fn lists<T: Clone>(items: &[T], longest: usize) -> Vec<Vec<T>> {
+pub(super) fn lists<T: Clone>(items: &[T], longest: usize) -> Vec<Vec<T>> {
     let mut all = vec![Vec::new()];
     let mut start = 0;
     for _ in 0..longest {
@@ -70,7 +71,19 @@ fn every_two_small_trees_keep_the_contracts_of_the_comparison() {
             }
         }
     }
-    let trees = lists(&palette, 2);
+    // The order of the functions decides nothing, so each tree comes once, and with what stands last
+    // in front.
+    let places: Vec<_> = (0..palette.len()).collect();
+    let trees = lists(&places, 2).into_iter();
+    let trees = trees.filter(|places| places.is_sorted_by(|one, other| one >= other));
+    let trees: Vec<Vec<_>> = trees
+        .map(|places| {
+            places
+                .into_iter()
+                .map(|place| palette[place].clone())
+                .collect()
+        })
+        .collect();
     let seen = each_two(&trees, |before, after| {
         let mut result = compare(before, after);
         for finding in &mut result.findings {
@@ -79,7 +92,7 @@ fn every_two_small_trees_keep_the_contracts_of_the_comparison() {
         let languages = [Language::Rust, Language::Shell];
         Counts::of(&result.findings, &result.renamed, languages);
     });
-    assert_eq!(seen, 157 * 157);
+    assert_eq!(seen, 91 * 91);
 }
 
 /// Holds the contracts of the comparison for one function that is in both trees.
@@ -118,7 +131,6 @@ fn every_two_states_of_a_function_keep_the_contracts_of_its_losses() {
     ];
     let states = [true, false].map(|is_test| function("a", is_test, &["x", "y"]));
     let states = in_each_way(&states, &WAYS, |f, way| f.ignored = way);
-    let states = in_each_way(&states, &WAYS, |f, way| f.left_out.ignored = way);
     let states = in_each_way(&states, &[true, false], |f, way| f.should_panic = way);
     let states = in_each_way(&states, &assertions, |f, says| {
         f.assertions.truncate(says.len());
@@ -126,7 +138,18 @@ fn every_two_states_of_a_function_keep_the_contracts_of_its_losses() {
             assertion.says = *says;
         }
     });
-    assert_eq!(each_two_states(&states), 180 * 180);
+    assert_eq!(each_two_states(&states), 60 * 60);
+}
+
+#[test]
+fn every_two_ways_to_be_run_keep_the_contracts_of_the_losses() {
+    let states = [true, false].map(|is_test| function("a", is_test, &["x"]));
+    let states = in_each_way(&states, &WAYS, |f, way| f.ignored = way);
+    let states = in_each_way(&states, &WAYS, |f, way| f.left_out.ignored = way);
+    let called = [Called::Unknown, Called::Yes, Called::No(String::new())];
+    let called: Vec<_> = called.iter().collect();
+    let states = in_each_way(&states, &called, |f, called| f.called.clone_from(called));
+    assert_eq!(each_two_states(&states), 54 * 54);
 }
 
 #[test]
@@ -140,12 +163,29 @@ fn every_two_small_tables_keep_the_contracts_of_the_cases() {
 }
 
 #[test]
+fn every_short_choice_keeps_the_contracts_of_its_branches() {
+    let choices = lists(&[None, Some(false), Some(true)], 4);
+    for conditions in &choices {
+        all(conditions);
+        any(conditions);
+        branches(conditions);
+        let leaving = lists(&[false, true], conditions.len()).into_iter();
+        for leaving in leaving.filter(|leaving| leaving.len() == conditions.len()) {
+            always_leaves(conditions, &leaving);
+        }
+    }
+    assert_eq!(choices.len(), 121);
+}
+
+#[test]
 fn every_two_small_multisets_keep_their_contracts() {
     let items = ["a", "b", "c"];
     let seen = each_two(&lists(&items, 3), |one, other| {
-        let mut one: Multiset = one.iter().copied().collect();
-        let other_set: Multiset = other.iter().copied().collect();
+        let mut one: Multiset<_> = one.iter().copied().collect();
+        let other_set: Multiset<_> = other.iter().copied().collect();
         one.shared(&other_set);
+        one.contain(&other_set);
+        one.clone().take_out(&other_set);
         for item in other {
             one.remove(item);
         }
@@ -155,12 +195,24 @@ fn every_two_small_multisets_keep_their_contracts() {
 
 #[test]
 fn every_small_text_keeps_the_contract_of_the_snapshot_header() {
-    // The shortest header that is one has nine bytes.
     let texts = lists(b"-\na", 9);
     for text in &texts {
         snapshot_body(text);
     }
     assert_eq!(texts.len(), 29_524);
+    let lines = [
+        "---\n",
+        "source: a\n",
+        "info:\n",
+        "  a: b\n",
+        "a: b\n",
+        "\n",
+    ];
+    let texts = lists(&lines, 5);
+    for text in &texts {
+        snapshot_body(text.concat().as_bytes());
+    }
+    assert_eq!(texts.len(), 9_331);
 }
 
 #[test]
@@ -191,6 +243,20 @@ fn every_two_small_folders_keep_the_contract_of_their_losses() {
     assert_eq!(seen, 40 * 40);
 }
 
+#[test]
+fn every_two_small_contents_keep_the_contracts_of_the_files() {
+    let file = |content: &Vec<u8>| File {
+        path: "a".to_owned(),
+        content: content.clone(),
+    };
+    let contents: Vec<_> = lists(b"\0\r\na", 3).iter().map(file).collect();
+    let seen = each_two(&contents, |before, after| {
+        snapshots(&[before], &[after]);
+        data(&[before], &[after]);
+    });
+    assert_eq!(seen, 85 * 85);
+}
+
 /// Three files, each of which takes in each other one always, under a condition, or not at all.
 #[test]
 fn every_way_three_files_take_each_other_in_keeps_the_contracts() {
@@ -216,6 +282,7 @@ fn every_way_three_files_take_each_other_in_keeps_the_contracts() {
                 .filter_map(|(other, way)| {
                     way.map(|ignored| Part {
                         places: vec!["none".to_owned(), (*other).to_owned()],
+                        places_from_root: vec![(*other).to_owned(), "none".to_owned()],
                         left_out: left_out(ignored),
                     })
                 })

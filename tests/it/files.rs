@@ -113,10 +113,21 @@ fn a_changed_line_of_test_data_counts_and_a_moved_or_added_one_does_not() {
 #[test]
 fn binary_test_data_has_no_lines_to_lose() {
     let repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
-    repo.write("data/a.bin", b"\xff\n\xfe\n");
+    repo.write("data/a.bin", b"\0\xff\n\xfe\n");
     repo.commit();
-    repo.write("data/a.bin", b"\xff\n");
+    repo.write("data/a.bin", b"\0\xff\n");
     assert_eq!(repo.findings(), NONE);
+}
+
+/// `\xe4` is how older editors write `ä`, and no UTF-8.
+#[test]
+fn a_text_in_another_encoding_has_lines_too() {
+    let repo = Repo::new(&[("testloss.toml", "test_data = [\"data/**\"]\n")]);
+    repo.write("data/a.txt", b"b\xe4r\none\ntwo\n");
+    repo.commit();
+    repo.write("data/a.txt", b"b\xf6r\r\none\r\n");
+    let lost = ["data_shortened data/a.txt new 3->1 lines"];
+    assert_eq!(repo.findings(), lost);
 }
 
 #[test]

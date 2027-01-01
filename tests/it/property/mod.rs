@@ -28,6 +28,8 @@ struct Test {
     assertions: Vec<bool>,
     /// The rows of a table in its body, if the language's tables are read.
     cases: usize,
+    /// Whether it goes to another file beside what else happens to it.
+    is_moved_too: bool,
 }
 
 /// What keeps a test from checking anything.
@@ -41,10 +43,15 @@ enum Stopped {
 /// How one language writes tests down.
 struct Dialect {
     files: [&'static str; FILES],
+    /// A file that only the older tree holds.
+    plain_file: &'static str,
     /// The fates a test can have there. It is spared the others.
     fates: fn(&Test, Fate) -> bool,
     /// The name as the report shows it.
     shown: fn(&Test) -> String,
+    /// A function of this name that checks nothing, if the language has any. A test that is renamed
+    /// gets its name.
+    plain: fn(name: &str) -> String,
     /// Whether tests of one name differ in anything but their place. If not, it is open which of
     /// them is gone.
     has_bodies: bool,
@@ -109,7 +116,7 @@ fn apply(test: &Test, fate: Fate) -> (Option<Test>, Option<String>) {
         }
         Fate::Ignored => {
             new.stopped = Stopped::ByMark;
-            Some("test_ignored".to_owned())
+            (test.stopped == Stopped::No).then(|| "test_ignored".to_owned())
         }
         Fate::WithoutAttribute => {
             new.has_attribute = false;
@@ -131,9 +138,10 @@ impl Dialect {
             counted.count()
         };
         let mut findings = Vec::new();
-        for (old, _, finding) in changed {
+        for (old, new, finding) in changed {
             let Some(finding) = finding else { continue };
-            let place = format!("{} {}", (self.shown)(old), self.files[old.file]);
+            let file = new.as_ref().map_or(old.file, |new| new.file);
+            let place = format!("{} {}", (self.shown)(old), self.files[file]);
             findings.push(match finding.split_once(' ') {
                 Some((_, "comparisons")) => format!("weaker_assertions {place} new {finding}"),
                 Some((_, "cases")) => format!("fewer_cases {place} new {finding}"),
@@ -171,16 +179,39 @@ impl Dialect {
         files.into_iter().collect()
     }
 
+    /// Lets the test meet its fate, and one that is alone with its name move as well: of several of a
+    /// name it is open which is which once both the file and the body are other ones.
+    fn meet(&self, test: &Test, fate: Fate, all: &[Test]) -> (Option<Test>, Option<String>) {
+        let fate = if (self.fates)(test, fate) {
+            fate
+        } else {
+            Fate::Kept
+        };
+        let (mut new, finding) = apply(test, fate);
+        let is_alone = all.iter().filter(|other| other.name == test.name).count() == 1;
+        if let Some(new) = new.as_mut().filter(|_| test.is_moved_too && is_alone) {
+            new.file = (test.file + 1) % FILES;
+        }
+        (new, finding)
+    }
+
+    /// The renames as the program lists them, without lines.
+    fn renames(&self, changed: &[(Test, Option<Test>, Option<String>)]) -> Vec<String> {
+        let place = |test: &Test| format!("{} {}", (self.shown)(test), self.files[test.file]);
+        let renamed = changed.iter().filter_map(|(old, new, _)| {
+            let new = new.as_ref().filter(|new| new.name != old.name)?;
+            Some(format!("{} -> {}", place(old), place(new)))
+        });
+        let mut renamed: Vec<_> = renamed.collect();
+        renamed.sort();
+        renamed
+    }
+
     fn check(&self, change: Change) -> Result<(), TestCaseError> {
         let changed = change.before.iter().zip(change.fates);
         let changed: Vec<_> = changed
             .map(|(test, fate)| {
-                let fate = if (self.fates)(test, fate) {
-                    fate
-                } else {
-                    Fate::Kept
-                };
-                let (new, finding) = apply(test, fate);
+                let (new, finding) = self.meet(test, fate, &change.before);
                 (test.clone(), new, finding)
             })
             .collect();
@@ -189,7 +220,12 @@ impl Dialect {
         if change.turn {
             after.reverse();
         }
-        let old = self.files(&change.before, false);
+        let mut old = self.files(&change.before, false);
+        let new_names = still_there
+            .clone()
+            .filter(|new| new.name.starts_with("renamed"));
+        let plain = new_names.map(|new| (self.plain)(&new.name));
+        old.extend([(self.plain_file, plain.collect::<String>())]);
         let new = self.files(&after, true);
         let repo = Repo::changed(&as_files(&old), &as_files(&new));
         let (found, renames) = repo.findings_and_renames();
@@ -198,8 +234,9 @@ impl Dialect {
             self.comparable(found),
             self.comparable(self.expected(&changed))
         );
-        let with_new_name = still_there.filter(|new| new.name.starts_with("renamed"));
-        prop_assert_eq!(renames.len(), with_new_name.count());
+        let mut renames: Vec<_> = renames.iter().map(|rename| without_line(rename)).collect();
+        renames.sort();
+        prop_assert_eq!(renames, self.renames(&changed));
         Ok(())
     }
 }

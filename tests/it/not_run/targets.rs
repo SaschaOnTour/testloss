@@ -170,6 +170,49 @@ fn a_cfg_at_the_mod_counts_for_its_file() {
     assert_eq!(changed(&files("#[cfg(unix)] mod t;"), &files("")).len(), 1);
 }
 
+/// The file beside `mod.rs` is meant, and one below its name is another.
+#[test]
+fn a_mod_in_a_mod_rs_means_the_file_beside_it() {
+    let files = |root| {
+        [
+            PACKAGE,
+            ("src/lib.rs", "mod m;"),
+            ("src/m/mod.rs", root),
+            ("src/m/t.rs", ""),
+            ("src/m/mod/t.rs", TEST),
+        ]
+    };
+    let named = files("#[path = \"mod/t.rs\"] mod t;");
+    assert_eq!(
+        changed(&named, &files("mod t;")),
+        ["test_ignored a src/m/mod/t.rs:2 new"]
+    );
+}
+
+#[test]
+fn a_path_that_always_counts_leaves_the_usual_file_out() {
+    const ONE_PLATFORM: &str = "a `cfg` in src/lib.rs covers its `mod`";
+    for (attributes, why) in [
+        ("#[path = \"o.rs\"]", Some(NO_MOD)),
+        (
+            "#[path = \"o.rs\"] #[cfg_attr(unix, path = \"p.rs\")]",
+            Some(NO_MOD),
+        ),
+        ("#[cfg_attr(test, path = \"o.rs\")]", Some(NO_MOD)),
+        ("#[cfg_attr(unix, path = \"p.rs\")]", Some(ONE_PLATFORM)),
+        ("#[cfg_attr(false, path = \"p.rs\")]", None),
+    ] {
+        let root = format!("{attributes} mod t;");
+        let before = package(("src/lib.rs", "mod t;"), "src/t.rs");
+        let after = package(("src/lib.rs", &root), "src/t.rs");
+        assert_eq!(
+            reasons(&before, &after),
+            Vec::from_iter(why),
+            "{attributes}"
+        );
+    }
+}
+
 #[test]
 fn only_a_real_mod_takes_a_file_in() {
     let files = |root, file| package(("src/lib.rs", root), file);
@@ -187,4 +230,30 @@ fn only_a_real_mod_takes_a_file_in() {
             "{other}"
         );
     }
+}
+
+/// At an inline module it names the folder.
+#[test]
+fn a_path_at_an_inline_module_is_its_folder() {
+    let files = |root, file| package(("src/lib.rs", root), file);
+    let old = files("mod t;", "src/t.rs");
+    for (root, file) in [
+        ("#[path = \"sub\"] mod m { mod t; }", "src/sub/t.rs"),
+        ("#[path = \"sub\"] mod m { } mod t;", "src/t.rs"),
+        ("#[path = \"sub\"] mod m { } mod n { mod t; }", "src/n/t.rs"),
+        (
+            "#[path = \"sub\"] mod m { mod n { mod t; } }",
+            "src/sub/n/t.rs",
+        ),
+    ] {
+        assert_eq!(changed(&old, &files(root, file)), NONE, "{root}");
+    }
+    assert_eq!(
+        changed(
+            &old,
+            &files("#[path = \"sub\"] mod m { mod t; }", "src/m/t.rs")
+        )
+        .len(),
+        1
+    );
 }

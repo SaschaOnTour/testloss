@@ -11,12 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compares the tests and assertions of a git revision with those of the working tree, by name and
   over the whole repository, for Rust, Python and shell.
 - Reports vanished tests and asserting helpers, lost test attributes, newly ignored tests, lost
-  `should_panic`, fewer and weaker assertions, fewer cases in a table of a Rust test, deleted and changed snapshots, and lost test data.
+  `should_panic`, fewer and weaker assertions, fewer cases in a table of a Rust test, deleted and
+  changed snapshots, and lost test data.
 - Reports tests that still stand there but no longer run: under a `cfg`, in a file that no `mod` takes
   in, in a target that `Cargo.toml` switches off, with a name that is taken again, left out by
-  `conftest.py`, or behind an `exit` in shell. The report says why.
+  `conftest.py`, behind an `exit` in shell, or in a shell function that nothing calls any more. The
+  report says why.
 - Does not count assertions that are never reached or that compare constants, and counts
   `pytest.raises` and its like.
 - Lists renamed tests apart, names the asserting helper a changed test now calls, and names the new
   call of a shell helper that a vanished one may have become.
+- Says of each finding and rename whether it is about a test or a helper.
 - Text and JSON output, and `testloss.toml` for the names and files of a project.

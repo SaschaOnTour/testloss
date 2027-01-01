@@ -9,7 +9,7 @@ const BEHIND: &str = "it stands behind an `exit`, or in a branch that is never t
 #[test]
 fn a_test_behind_an_exit_does_not_run() {
     let off = ["test_ignored test_a a-test.sh:2 new"];
-    for before in ["exit 0\n", "exit\n", "true; exit 0\n", "return\n"] {
+    for before in ["exit 0\n", "exit\n", "true; exit 0\n", "{ exit; }\n"] {
         let new = format!("{before}{TEST}");
         assert_eq!(edited(FILE, TEST, &new), off, "{before}");
     }
@@ -43,7 +43,7 @@ fn a_test_that_is_only_called_behind_an_exit_does_not_run() {
         NONE
     );
     assert_eq!(
-        edited(FILE, &old, &format!("{TEST}run_all\nexit 0\n")),
+        edited(FILE, &old, &format!("{TEST}. ./lib.sh\nrun_all\nexit 0\n")),
         NONE
     );
 }
@@ -129,6 +129,16 @@ fn an_assertion_behind_a_return_is_not_reached() {
         &NONE,
         |body| edited(FILE, &old, &test(body)),
     );
+    // `true` makes sure of a success, and `false` of a failure.
+    for (command, is_reached) in [
+        ("x || true && assert_x", true),
+        ("x && false || assert_x", true),
+        ("x || true || assert_x", false),
+        ("x && false && assert_x", false),
+    ] {
+        let lost = usize::from(!is_reached);
+        assert_eq!(edited(FILE, &old, &test(command)).len(), lost, "{command}");
+    }
     let bats = |body: &str| format!("@test \"a\" {{\n{body}\nassert_x\n}}\n");
     assert_eq!(edited("a.bats", &bats("true"), &bats("return 0")).len(), 1);
     // The skip is not reached either.

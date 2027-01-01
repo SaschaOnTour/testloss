@@ -1,3 +1,3 @@
 [files]
-# The owner's build order, partly in German.
-extend-exclude = ["AUFTRAG.md", "NACHTRAG*.md", "scripts/turtles.patch"]
+# The owner's build order, partly in German, and reviews, which quote misspelled names.
+extend-exclude = ["AUFTRAG.md", "NACHTRAG*.md", "REVIEW-*.md", "scripts/turtles.patch"]
