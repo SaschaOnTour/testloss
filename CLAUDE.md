@@ -20,6 +20,11 @@ wrote it.
 - `scripts/fuzz.sh 60` after a change to a reader or to how git's answers are read.
 - `scripts/proofs.sh` after a change to a function that `proofs.rs` calls.
 
+## Merging and releasing
+
+Changes reach `main` by pull request only. A merge that brings a new version in `Cargo.toml` publishes it on
+crates.io once everything has passed, so the version is raised only on the owner's word.
+
 ## Rules
 
 - First the contract or the failing test, then the code. A rule that one function can keep stands
