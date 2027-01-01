@@ -129,11 +129,12 @@ fn a_new_folder_that_git_cannot_look_into_is_an_error() {
 #[test]
 fn a_report_that_cannot_be_printed_is_an_error() {
     let repo = Repo::new(&[]);
-    let full = fs::File::create("/dev/full").unwrap();
+    let (reader, nobody_reads) = std::io::pipe().unwrap();
+    drop(reader);
     let output = repo
         .command()
         .args(["--base", "HEAD"])
-        .stdout(full)
+        .stdout(nobody_reads)
         .output();
     let run = Run::from(output.unwrap());
     assert_eq!(run.code, 2);
