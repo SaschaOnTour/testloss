@@ -99,7 +99,7 @@ fn readable(plain: String) -> String {
     if is_cut_off { completed } else { plain }
 }
 
-/// The commands without the value of each `x=<(…)`, and the commands in these values.
+/// The commands without the value of each `x=<(…)` or `x=>(…)`, and the commands in these values.
 fn without_processes(commands: &str) -> (String, Vec<&str>) {
     let tokens = tokenize_str(commands).unwrap_or_default();
     let (mut plain, mut processes) = (String::new(), Vec::new());
@@ -128,12 +128,14 @@ struct Process<'t> {
 }
 
 impl<'t> Process<'t> {
-    /// That of an `x=<(…)`, if the tokens begin with one.
+    /// That of an `x=<(…)` or `x=>(…)`, if the tokens begin with one.
     fn assigned_by(tokens: &'t [Token]) -> Option<Self> {
         let [Token::Word(name, _), less, open, within @ ..] = tokens else {
             return None;
         };
-        if !name.ends_with('=') || !is_operator(less, "<") || !is_operator(open, "(") {
+        let is_form = is_operator(less, "<") || is_operator(less, ">");
+        let is_one = less.location().end.byte_offset == open.location().start.byte_offset;
+        if !name.ends_with('=') || !is_form || !is_operator(open, "(") || !is_one {
             return None;
         }
         let mut within = within.iter();

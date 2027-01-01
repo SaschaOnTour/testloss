@@ -12,22 +12,12 @@ use crate::domain::contract::{Clause, Duty};
 /// The crate whose contracts only a proof looks at, and the name that is set for one.
 const PROVER: &str = "kani";
 
-/// The contract that these attributes and the invariants around make of a function that is `built` there,
-/// each condition once and in an order of its own.
-pub(super) fn contract(
-    attributes: &[&Group],
-    invariants: &[Clause],
-    built: &Condition,
-) -> Vec<Clause> {
+/// The contract that these attributes and the invariants around make, each condition once and in an order of
+/// its own.
+pub(super) fn contract(attributes: &[&Group], invariants: &[Clause]) -> Vec<Clause> {
     let own = set(attributes);
     let own = own.iter().flat_map(clauses);
-    let all = invariants.iter().cloned().chain(own);
-    // Where the function is not there, no condition is missing.
-    let all = all.map(|one| Clause {
-        there: one.there.or(built.clone().opposite()),
-        ..one
-    });
-    let mut all: Vec<_> = all.collect();
+    let mut all: Vec<_> = invariants.iter().cloned().chain(own).collect();
     all.sort();
     all.dedup_by(|one, other| one.text == other.text);
     all

@@ -100,8 +100,10 @@ $ testloss --base "$(git merge-base main HEAD)"
 
 A file that cannot be parsed is an error in either tree. It is never left out in silence. In shell
 that includes two forms that are valid: a `select`, and a `case` within `$(…)` whose patterns are
-written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`, but not in
-quotes beside such a `case`, where nothing certain can be said.
+written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`.
+
+There is one exception. In quotes such a `case` is read up to its first pattern only, and a mistake behind that
+goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -n` does.
 
 ## What it finds
 
@@ -117,7 +119,7 @@ quotes beside such a `case`, where nothing certain can be said.
 | weaker contract | Rust: a condition of `#[requires]`, `#[ensures]` or `#[invariant]` is gone or changed, or is checked in fewer builds, or callers have to keep a new one |
 | fewer cases | Rust: rows taken out of a table in a test, or `#[case]` above it |
 | snapshot deleted, changed | `*.snap`, without the header that `insta` writes |
-| test data deleted, lost lines | the files that the configuration names, in any encoding; of a binary file only that it is gone |
+| test data deleted, lost lines | the files that the configuration names, in UTF-8, or in UTF-16 with its mark at the beginning; of any other file with zero bytes only that it is gone |
 
 A test that has another name but the same body, or that holds every assertion of the old one, is
 listed as renamed and is no finding. A test file that is split into several is no finding either.
@@ -304,6 +306,13 @@ the test runners before and after. What is known to be missing:
 - **A call taken out of a shell script** if the name still stands in another command, such as a usage
   text in a function, or a pattern that fits it, or if the script runs no test itself any more and reads another one, which may
   do it.
+- **A Python method that is switched off from outside its class,** as in `TestA.test_a = None`, and an heir of
+  a class within another class that `pytest` does not collect.
+- **A Rust module in braces whose folder depends on the build,** by a `path` in a `cfg_attr`. The first one named
+  is looked at. For a `mod name;` all are.
+- **A first contract that came together with a new name,** or two methods that swapped both their bodies and a
+  contract.
+- **Wrong syntax behind the first pattern of a `case` within `$(…)`.** The script would not start with it.
 - **Tests that are generated:** functions a macro puts together, and shell cases made in a loop.
 - **Shell cases of a helper nobody configured,** and calls within `$(…)`.
 - **Doc tests.**
@@ -329,7 +338,9 @@ one. The list of the renames is short, and worth a look for that reason.
   without the old one in it, such as `ret < 99` that became `ret < 10`.
 - **Names that do not mean the usual here:** a decorator of the project called `fixture`, a shell function called
   `false` or `exit`, `@dataclass(init=False)`, or the file of an `include!(concat!(…))`.
-- **Test data in UTF-32.** Texts are read as UTF-8 and UTF-16.
+- **Test data in UTF-32,** which is taken for UTF-16 and counted wrongly, or for no text at all.
+- **A contract that moved under other conditions of the build while its function got another name.** Without the
+  new name it is compared build by build.
 
 ## How sure is it
 
@@ -377,10 +388,10 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 140 `#[requires]` and `#[ensures]`. They alone notice 654 of 895 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 674 of 909 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
-| [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, and none is left unnoticed. |
+| [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, of which some 290 do not compile. A test fails for each of the others, but for some 15 that only make it run over its time. |
 | [rustqual](https://github.com/SaschaOnTour/rustqual) | Does the structure hold? | Agents tend to copy code, let files grow and reach across layers. The architecture is a file, `rustqual.toml`, and breaking it is red. | No findings, and no exception in the code. |
 | `ridx` | Who uses what? | Gives rustqual an index of the code, so that it can tell items of one name apart, and serves as the language server. | |
 | [proptest](https://crates.io/crates/proptest) | Does it hold for changes nobody thought of? | Makes trees at random, changes them and compares the report with what was really done. | They agree. |
@@ -393,14 +404,25 @@ machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, 604 of 840, and now 654 of 895.
+share that only ever rises: 206 of 334, 425 of 606, 604 of 840, and now 674 of 909. Until the last
+count a fault also counted that only made a test run over its time. By the same measure it was 644 of 895 before.
 
-**What all of this did not find.** With everything green, three outside reviews still found wrong results. The
+**What all of this did not find.** With everything green, outside reviews still found wrong results. The
 second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.
 By now all 50 come out as expected. The third one went on to rarer forms, and 43 of its 112 inputs came out
 otherwise. 22 of them had a few common causes, which are mended. The other 21 are
-[limits](#what-it-does-not-find) from here on, since a list of rare forms has no end. Tools find what somebody
-thought to ask, so somebody else has to look as well.
+[limits](#what-it-does-not-find) from here on, since a list of rare forms has no end. The fourth one found that
+mending the third had broken something: a file with many conditions was no longer equal to itself. 52 of its
+120 inputs came out otherwise, of which 29 are mended and 23 are limits. It also saw that the count of the
+contracts could turn green only because the computer was slower. A fifth one
+repeated all of them and found nothing new that is wrong in ordinary use. Tools find what somebody thought to ask, so
+somebody else has to look as well.
+
+**What all of this brought.** Most of the faults were found by outside reviews and by an agent that had not written
+the code, most gaps in the tests by mutants. Contracts turned a wrong report into an error where every
+test was green. Together they made it possible to rebuild whole parts within hours and to know what became
+different. [docs/what-it-brought.md](docs/what-it-brought.md) says who found what, what it costs and what we would
+take along.
 
 [docs/adr](docs/adr) says why each decision was made and [docs/invariants.md](docs/invariants.md) which
 function keeps which rule.

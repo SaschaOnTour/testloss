@@ -28,7 +28,7 @@ pub(crate) struct Clause {
     pub(crate) duty: Duty,
     /// The condition, without what formatting and comments change.
     pub(crate) condition: String,
-    /// The builds in which it is checked.
+    /// The builds in which it is checked, if the function is there.
     pub(crate) there: Condition,
     /// The attribute with this condition alone.
     pub(crate) text: String,
@@ -44,12 +44,20 @@ pub(crate) struct Weakened {
 }
 
 impl Clause {
-    /// Whether the others say the same, and one of them does wherever this one is checked.
-    fn is_kept_by(&self, others: &[Self]) -> bool {
+    /// Whether the others say the same wherever this one is checked, in the builds of the pair.
+    #[ensures(others.contains(self) -> ret)]
+    fn is_among(&self, others: &[Self], pair: Pair) -> bool {
         let same = others.iter().filter(|other| self.says_the_same_as(other));
-        let there = same.map(|other| other.there.clone()).reduce(Condition::or);
-        // Most of them did not change, and that is seen at once.
-        there.is_some_and(|there| self.there == there || self.there.implies(&there))
+        let there: Vec<_> = same.map(|other| other.there.clone()).collect();
+        // Most of them did not change, and that is certain under however many conditions.
+        there.contains(&self.there) || self.checked_in(pair).implies(&Condition::Any(there))
+    }
+
+    /// The builds in which it is checked and the function is there before and after. In others nothing is lost by
+    /// its contract.
+    fn checked_in(&self, Pair { before, after }: Pair) -> Condition {
+        let both = before.built.clone().and(after.built.clone());
+        both.and(self.there.clone())
     }
 
     fn says_the_same_as(&self, other: &Self) -> bool {
@@ -64,7 +72,7 @@ impl Clause {
 #[ensures(ret.as_ref().is_none_or(|one| are_shown_in(&one.gone, pair.before) && are_shown_in(&one.new, pair.after)))]
 pub(crate) fn weakened(pair: Pair) -> Option<Weakened> {
     let (before, after) = (&pair.before.contract, &pair.after.contract);
-    let gone = before.iter().filter(|old| !old.is_kept_by(after));
+    let gone = before.iter().filter(|old| !old.is_among(after, pair));
     let gone: Vec<_> = gone.collect();
     let new = after
         .iter()
@@ -75,15 +83,13 @@ pub(crate) fn weakened(pair: Pair) -> Option<Weakened> {
     })
 }
 
-/// Whether callers have a duty they did not have. That needs a function that they called before, and not only
-/// another one of its name.
+/// Whether callers have a duty in some build that they did not have there. That needs a function that they called
+/// before, and not only another one of its name.
+#[ensures(ret -> pair.after.contract.iter().any(|one| one.duty == Duty::Caller && !pair.before.contract.contains(one)))]
 fn asks_more_of_callers(pair: Pair) -> bool {
-    let demands = |function: &Function| -> BTreeSet<String> {
-        let clauses = function.contract.iter();
-        let clauses = clauses.filter(|one| one.duty == Duty::Caller);
-        clauses.map(|one| one.condition.clone()).collect()
-    };
-    !demands(pair.after).is_subset(&demands(pair.before)) && is_the_same(pair)
+    let mut duties = pair.after.contract.iter();
+    duties.any(|one| one.duty == Duty::Caller && !one.is_among(&pair.before.contract, pair))
+        && is_the_same(pair)
 }
 
 fn shown<'c>(clauses: impl IntoIterator<Item = &'c Clause>) -> Vec<String> {
@@ -100,7 +106,7 @@ pub(super) fn are_shown_in(conditions: &[String], function: &Function) -> bool {
 /// Whether something is no longer checked wherever it was, or callers have a duty they had not.
 pub(super) fn asks_for_less(pair: Pair) -> bool {
     let (before, after) = (&pair.before.contract, &pair.after.contract);
-    before.iter().any(|one| !one.is_kept_by(after)) || asks_more_of_callers(pair)
+    before.iter().any(|one| !one.is_among(after, pair)) || asks_more_of_callers(pair)
 }
 
 /// Whether there is more to say so than the name: where it stands, its body, or what both check.

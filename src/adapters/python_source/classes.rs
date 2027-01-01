@@ -4,11 +4,10 @@ use std::collections::BTreeSet;
 use std::iter::once;
 use std::ptr;
 
-use ruff_python_ast::visitor::Visitor;
 use ruff_python_ast::{Stmt, StmtClassDef};
 use ruff_text_size::{Ranged, TextSize};
 
-use super::bound::Bound;
+use super::bound::{meant, replaced};
 use super::flow::{Reached, blocks};
 use super::marks::{Said, of_decorators};
 use super::vocabulary::last_name;
@@ -22,6 +21,8 @@ const BASE_OF_ALL: &str = "object";
 /// A class and what is said of it, be it above it, in it or behind it.
 struct Class<'a> {
     definition: &'a StmtClassDef,
+    /// Whether its name means something else in the end. Those made of it stay what they are.
+    replaced: LeftOut,
     /// The names that it gives a meaning.
     binds: BTreeSet<String>,
     /// How far its marks switch its tests off.
@@ -62,7 +63,10 @@ impl Run {
 impl<'a> Classes<'a> {
     pub(super) fn of(file: &'a [Stmt], said: &Said, reached: &Reached) -> Self {
         let known = Known(classes(file, said, reached));
-        let lines = (0..known.0.len()).map(|place| known.line(place)).collect();
+        let mut lines: Vec<Line> = Vec::new();
+        for place in 0..known.0.len() {
+            lines.push(known.line(place, &lines));
+        }
         Self { known, lines }
     }
 
@@ -88,8 +92,9 @@ impl<'a> Classes<'a> {
 }
 
 impl Known<'_> {
-    fn line(&self, place: usize) -> Line {
-        let holders = self.holders(place);
+    /// The one of this class, if those of the classes before it are `known`.
+    fn line(&self, place: usize, known: &[Line]) -> Line {
+        let holders = self.holders(place, known);
         let run = self.own_run(&holders);
         Line { holders, run }
     }
@@ -105,7 +110,10 @@ impl Known<'_> {
         let marks = all.iter().map(|class| class.marks);
         Run {
             ignored: marks.chain(nearest).max().unwrap_or_default(),
-            left_out: self.uncollected(&all),
+            left_out: all
+                .first()
+                .map_or_else(LeftOut::default, |class| class.replaced.clone())
+                .or_worse(self.uncollected(&all)),
         }
     }
 
@@ -132,17 +140,22 @@ impl Known<'_> {
         }
     }
 
-    /// The class itself, its bases and theirs, as far as they stand in the file, the nearest first.
-    fn holders(&self, place: usize) -> Vec<usize> {
+    /// The class itself, its bases and theirs, as far as they stand in the file, in the order in which Python
+    /// looks a name up: each before its own bases, and those of one class as they are written.
+    fn holders(&self, place: usize, known: &[Line]) -> Vec<usize> {
+        let class = self.0[place].definition;
+        let bases = bases(class).into_iter();
+        let bases: Vec<_> = bases
+            .filter_map(|name| self.last(name, class.start()))
+            .collect();
+        let of_bases = bases.iter().map(|base| known[*base].holders.clone());
+        let mut open: Vec<_> = of_bases.chain(once(bases.clone())).collect();
         let mut holders = vec![place];
-        let mut next = 0;
-        while let Some(holder) = holders.get(next) {
-            let class = self.0[*holder].definition;
-            let bases = bases(class).into_iter();
-            let bases = bases.filter_map(|name| self.last(name, class.start()));
-            let new: Vec<_> = bases.filter(|base| !holders.contains(base)).collect();
-            holders.extend(new);
-            next += 1;
+        while let Some(next) = next_of(&open) {
+            holders.push(next);
+            for order in &mut open {
+                order.retain(|one| *one != next);
+            }
         }
         holders
     }
@@ -160,6 +173,17 @@ impl Known<'_> {
             class.definition.start() < before && class.definition.name.as_str() == name
         })
     }
+}
+
+/// The first class that none of the orders has behind another one. Without any the order is none that Python
+/// takes, and there is no such class.
+fn next_of(open: &[Vec<usize>]) -> Option<usize> {
+    let is_behind = |one: &usize| {
+        let mut behind = open.iter().filter_map(|order| order.get(1..));
+        behind.any(|behind| behind.contains(one))
+    };
+    let mut first = open.iter().filter_map(|order| order.first());
+    first.find(|one| !is_behind(one)).copied()
 }
 
 /// Whether it takes a say in how it is made, be it through `@dataclass`.
@@ -180,9 +204,9 @@ fn defines(class: &StmtClassDef, name: &str) -> bool {
 /// The classes of a block that the code gets to, those within them included. What is `said` around a class
 /// of its name comes behind it, and so counts before what stands in it.
 fn classes<'a>(body: &'a [Stmt], said: &Said, reached: &Reached) -> Vec<Class<'a>> {
-    let body = body.iter();
-    let body = body.filter(|one| reached.gets_to_without_skips(one.start()));
-    let classes = body.flat_map(|statement| {
+    let body = body.iter().zip(replaced(body));
+    let body = body.filter(|(one, _)| reached.gets_to_without_skips(one.start()));
+    let classes = body.flat_map(|(statement, replaced)| {
         let Some(definition) = statement.as_class_def_stmt() else {
             let blocks = blocks(statement).into_iter();
             return blocks
@@ -194,7 +218,8 @@ fn classes<'a>(body: &'a [Stmt], said: &Said, reached: &Reached) -> Vec<Class<'a
         let marks = of_decorators(&definition.decorator_list);
         let class = Class {
             definition,
-            binds: Bound::by(|bound| bound.visit_body(&definition.body)),
+            replaced,
+            binds: meant(&definition.body),
             marks: marks.max(own.of_marks()).max(said.of_marks_at(name)),
             of_test_variable: said
                 .of_test_variable_at(name)

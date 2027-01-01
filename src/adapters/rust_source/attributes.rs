@@ -70,7 +70,7 @@ fn set_in_tests(attributes: &[&Group]) -> Vec<Attribute> {
     set
 }
 
-/// The attributes that are there in some build, those that `cfg_attr` sets included.
+/// The attributes, those that `cfg_attr` sets included.
 pub(super) fn set(attributes: &[&Group]) -> Vec<Attribute> {
     let written = attributes.iter().map(|a| a.stream().into_iter().collect());
     let open = written.map(|written| Attribute {
@@ -86,7 +86,6 @@ pub(super) fn set(attributes: &[&Group]) -> Vec<Attribute> {
             None => set.push(attribute),
         }
     }
-    set.retain(|attribute| attribute.there.truth() != Some(false));
     set
 }
 

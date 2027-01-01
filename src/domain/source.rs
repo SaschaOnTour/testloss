@@ -33,6 +33,7 @@ pub(crate) struct Part {
 impl Part {
     /// Which of its places is meant, if the file that takes it in is a root, or is not.
     #[ensures(ret.is_none_or(|place| all.contains(place.as_str())))]
+    #[ensures(ret.is_none_or(|place| is_root && self.places_from_root.contains(place) || !is_root && self.places.contains(place)))]
     fn place(&self, is_root: bool, all: &BTreeSet<&str>) -> Option<&String> {
         let places = if is_root {
             &self.places_from_root
@@ -61,50 +62,74 @@ pub(crate) fn functions(sources: Vec<Source>, files: &ByFile) -> Vec<Function> {
     sources.into_iter().flat_map(of_file).collect()
 }
 
-/// A way to a file: its path, and whether what it takes in is looked for as from a root.
-pub(super) type Way = (String, bool);
-/// The ways to files, each with how the file is left out on it.
-pub(super) type ByWay = BTreeMap<Way, LeftOut>;
+/// For what it is asked whether a run takes a file in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum For {
+    /// What stands in it. All ways to it count together.
+    ItsFunctions,
+    /// What it takes in itself. That is looked for as from a root on some ways, and on others is not.
+    ItsParts { as_from_root: bool },
+}
+
+/// A file by its path, and for what it is there.
+pub(super) type Use = (String, For);
+/// How each is left out.
+pub(super) type ByUse = BTreeMap<Use, LeftOut>;
 
 /// What the file takes in, each with how it is left out if the file itself is `left_out`. One that several of
 /// its parts mean is there where any of them is.
-#[ensures(source.parts.iter().filter_map(|part| part.place(is_root, all)).all(|place| ret.keys().any(|(file, _)| file == place)))]
+#[ensures(source.parts.iter().filter_map(|part| part.place(is_root, all)).all(|place| ret.contains_key(&(place.clone(), For::ItsFunctions))))]
 #[ensures(ret.values().all(|one| one.ignored >= left_out.ignored))]
-fn parts(source: &Source, is_root: bool, left_out: &LeftOut, all: &BTreeSet<&str>) -> ByWay {
-    let meant = source.parts.iter().filter_map(|part| {
-        let place = part.place(is_root, all)?;
-        Some((place, part))
-    });
-    let meant: Vec<_> = meant.collect();
-    let mut when: BTreeMap<&str, Vec<Condition>> = BTreeMap::new();
-    for (place, part) in &meant {
-        when.entry(place).or_default().push(part.when.clone());
-    }
-    let ignored = when
-        .into_iter()
-        .map(|(place, when)| (place, Condition::Any(when).leaves_out()));
-    let ignored: BTreeMap<_, _> = ignored.collect();
-    let ways = meant.into_iter().map(|(place, part)| {
-        let own = LeftOut {
-            ignored: ignored[place.as_str()],
-            because: part.because.clone(),
+fn parts(source: &Source, is_root: bool, left_out: &LeftOut, all: &BTreeSet<&str>) -> ByUse {
+    let mut meant: BTreeMap<Use, (Vec<Condition>, &str)> = BTreeMap::new();
+    for part in &source.parts {
+        let Some(place) = part.place(is_root, all) else {
+            continue;
         };
-        let way = (place.clone(), part.is_like_a_root);
-        (way, left_out.clone().or_worse(own))
+        let mut is_meant_for = |what| {
+            let (when, because) = meant.entry((place.clone(), what)).or_default();
+            when.push(part.when.clone());
+            *because = &part.because;
+        };
+        is_meant_for(For::ItsFunctions);
+        is_meant_for(For::ItsParts {
+            as_from_root: part.is_like_a_root,
+        });
+    }
+    let uses = meant.into_iter().map(|(one, (when, because))| {
+        let own = LeftOut {
+            ignored: Condition::Any(when).leaves_out(),
+            because: because.to_owned(),
+        };
+        (one, left_out.clone().or_worse(own))
     });
-    ways.collect()
+    uses.collect()
+}
+
+/// What a file of this use takes in.
+fn taken_by(
+    (file, what): &Use,
+    left_out: &LeftOut,
+    by_path: &BTreeMap<&str, &Source>,
+    all: &BTreeSet<&str>,
+) -> ByUse {
+    match (what, by_path.get(file.as_str())) {
+        (For::ItsParts { as_from_root }, Some(source)) => {
+            parts(source, *as_from_root, left_out, all)
+        }
+        _ => ByUse::new(),
+    }
 }
 
 /// Whether everything that a file of `found` takes in is there too, and at least as well.
-pub(super) fn is_complete(found: &ByWay, sources: &[Source]) -> bool {
+pub(super) fn is_complete(found: &ByUse, sources: &[Source]) -> bool {
     let by_path = by_path(sources);
     let all = by_path.keys().copied().collect();
-    found.iter().all(|((file, is_root), left_out)| {
-        let source = by_path.get(file.as_str());
-        let parts = source.map_or(ByWay::new(), |one| parts(one, *is_root, left_out, &all));
+    found.iter().all(|(one, left_out)| {
+        let parts = taken_by(one, left_out, &by_path, &all);
         parts
             .iter()
-            .all(|(way, left_out)| stands_as_well(found, way, left_out))
+            .all(|(other, left_out)| stands_as_well(found, other, left_out))
     })
 }
 
@@ -119,45 +144,51 @@ fn stands_as_well<K: Ord>(found: &BTreeMap<K, LeftOut>, file: &K, left_out: &Lef
     known.is_some_and(|known| known.ignored <= left_out.ignored)
 }
 
-/// The ways from the roots to the files they take in, directly or through others.
+/// The roots and what they take in, directly or through other files.
 #[ensures(is_complete(&ret, sources))]
-#[ensures(roots.iter().all(|(file, root)| stands_as_well(&ret, &(file.clone(), true), root)))]
-fn ways(sources: &[Source], roots: &ByFile) -> ByWay {
+#[ensures(of_roots(roots).iter().all(|(one, root)| stands_as_well(&ret, one, root)))]
+fn uses(sources: &[Source], roots: &ByFile) -> ByUse {
     let by_path = by_path(sources);
     let all = by_path.keys().copied().collect();
-    let roots = roots.iter();
-    let mut found: ByWay = roots
-        .map(|(file, left_out)| ((file.clone(), true), left_out.clone()))
-        .collect();
+    let mut found = of_roots(roots);
     let mut open: Vec<_> = found.clone().into_iter().collect();
-    while let Some(((file, is_root), left_out)) = open.pop() {
-        let source = by_path.get(file.as_str());
-        let parts = source.map_or(ByWay::new(), |one| parts(one, is_root, &left_out, &all));
-        for (way, left_out) in parts {
-            if !stands_as_well(&found, &way, &left_out) {
-                found.insert(way.clone(), left_out.clone());
-                open.push((way, left_out));
+    while let Some((one, left_out)) = open.pop() {
+        for (other, left_out) in taken_by(&one, &left_out, &by_path, &all) {
+            if !stands_as_well(&found, &other, &left_out) {
+                found.insert(other.clone(), left_out.clone());
+                open.push((other, left_out));
             }
         }
     }
     found
 }
 
+fn of_roots(roots: &ByFile) -> ByUse {
+    let as_from_root = true;
+    let mut uses = ByUse::new();
+    for (file, left_out) in roots {
+        uses.insert((file.clone(), For::ItsFunctions), left_out.clone());
+        uses.insert(
+            (file.clone(), For::ItsParts { as_from_root }),
+            left_out.clone(),
+        );
+    }
+    uses
+}
+
 /// What the roots take in, directly or through other files.
 #[ensures(roots.iter().all(|(file, root)| stands_as_well(&ret, file, root)))]
 pub(crate) fn taken_in(sources: &[Source], roots: &ByFile) -> ByFile {
-    best(&ways(sources, roots))
+    for_functions(uses(sources, roots))
 }
 
-/// Of several ways to a file the best one counts.
-#[ensures(ways.iter().all(|((file, _), left_out)| stands_as_well(&ret, file, left_out)))]
-#[ensures(ret.iter().all(|(file, left_out)| ways.iter().any(|((other, _), one)| other == file && one == left_out)))]
-fn best(ways: &ByWay) -> ByFile {
-    let mut found = ByFile::new();
-    for ((file, _), left_out) in ways {
-        if !stands_as_well(&found, file, left_out) {
-            found.insert(file.clone(), left_out.clone());
-        }
-    }
-    found
+/// How the functions of each file are left out. No single way to it is better than all together.
+#[ensures(old(uses.clone()).iter().all(|((file, _), left_out)| stands_as_well(&ret, file, left_out)))]
+fn for_functions(uses: ByUse) -> ByFile {
+    let of_functions = uses
+        .into_iter()
+        .filter(|((_, what), _)| *what == For::ItsFunctions);
+    of_functions
+        .map(|((file, _), left_out)| (file, left_out))
+        .collect()
 }

@@ -218,7 +218,8 @@ impl Joins<'_> {
         })
     }
 
-    /// The same where this one has a claim to this place.
+    /// The same where this one has a claim to this place, and keeps it whoever else gets one.
+    #[ensures(ret.is_some() -> self.claims.get(&index) == Some(&place))]
     #[ensures(ret.is_none() -> self.claims.len() == old(self.claims.len()))]
     fn settles_at(
         &mut self,

@@ -3,6 +3,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import lost_tests
 
@@ -97,6 +98,16 @@ class BothVersions(unittest.TestCase):
         self.assertEqual(lost_tests.findings_of(0, '{"findings": []}', "x"), [])
 
 
+class TheVersionAtHand(unittest.TestCase):
+    def test_without_its_findings_nothing_is_green(self):
+        self.assertEqual(lost_tests.found(1, '{"findings": [1]}'), [1])
+        for look_at in (lambda: lost_tests.found(2, ""), lambda: lost_tests.altogether("a")):
+            with mock.patch.object(lost_tests, "look", return_value=(2, "")), \
+                    mock.patch.object(lost_tests, "program_of"), \
+                    self.assertRaisesRegex(SystemExit, "ended with 2"):
+                look_at()
+
+
 class Stretches(unittest.TestCase):
     def stretches(self, revision, changed, without=(), end=lost_tests.WORKING_TREE):
         return lost_tests.stretches((revision, changed, end), lambda commit: commit not in without)
@@ -139,7 +150,7 @@ class InARepository(unittest.TestCase):
         reasons = [self.commit({"a": text}) for text in ("2", "3")]
         tip = self.commit({"b": "1"})
         now = lost_tests.WORKING_TREE
-        self.assertEqual(lost_tests.way_from(first, "a"), (first, reasons, now))
+        self.assertEqual(lost_tests.ways_from(first, "a"), [(first, reasons, now)])
 
         def joined(*parents):
             return self.git("commit-tree", f"{tip}^{{tree}}", *(f"-p{parent}" for parent in parents), "-m", "x")
@@ -148,10 +159,14 @@ class InARepository(unittest.TestCase):
         newer = joined(first)
         for base in (first, newer):
             self.git("update-ref", "HEAD", joined(base, tip))
-            self.assertEqual(lost_tests.way_from(base, "a"), (first, reasons, tip))
+            self.assertEqual(lost_tests.ways_from(base, "a"), [(first, reasons, tip)])
+        # What was changed since is judged by itself.
+        pathlib.Path("c").write_text("1", encoding="utf-8")
+        merge = self.git("rev-parse", "HEAD")
+        self.assertEqual(lost_tests.ways_from(newer, "a"), [(first, reasons, tip), (merge, [], now)])
         # A branch that took in the newer one itself is no such merge.
         self.git("update-ref", "HEAD", joined(tip, newer))
-        self.assertEqual(lost_tests.way_from(first, "a"), (first, reasons, now))
+        self.assertEqual(lost_tests.ways_from(first, "a"), [(first, reasons, now)])
 
     def test_the_files_of_a_commit_stand_in_a_folder_with_all_revisions(self):
         first = self.commit({"a": "1", "ignored": "1", ".gitignore": "ignored"})

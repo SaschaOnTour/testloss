@@ -36,8 +36,6 @@ pub(super) fn functions(module: &Module, file: &str, vocabulary: Vocabulary) -> 
 const IN_FUNCTION: &str = "it stands in a function, where no test run looks";
 const NEVER_TAKEN: &str = "it stands in a branch that is never taken";
 
-const TAKEN: &str = "something else of the same name follows and takes its place";
-
 /// Whether the decorator makes a fixture, which `pytest` collects under no name.
 fn is_fixture(decorator: &Decorator) -> bool {
     let name = &decorator.expression;
@@ -92,21 +90,20 @@ impl Walk<'_> {
     /// one, with what is `said` there of those in it.
     fn scope(&mut self, body: &[Stmt], said: &Said) {
         for (statement, replaced) in body.iter().zip(replaced(body)) {
-            // What is said of a class is for those made of it too, so the classes know it.
-            let function = statement.as_function_def_stmt();
-            let own = function.map(|function| said.of_name(&function.name));
-            self.member(statement, replaced, own.unwrap_or_default());
+            self.member(statement, replaced, said);
         }
     }
 
-    /// A statement of a scope, with the marks that others give it by name.
-    fn member(&mut self, statement: &Stmt, replaced: Ignored, own: Ignored) {
+    /// A statement of a scope, with the marks that others give it by name. What a class is to others counts
+    /// for those made of it too, so the classes know it.
+    fn member(&mut self, statement: &Stmt, replaced: LeftOut, said: &Said) {
+        if statement.is_class_def_stmt() {
+            return self.visit_stmt(statement);
+        }
+        let function = statement.as_function_def_stmt();
+        let own = function.map_or_default(|function| said.of_name(&function.name));
         let around = self.ignored;
         self.ignored = around.max(own);
-        let replaced = LeftOut {
-            ignored: replaced,
-            because: TAKEN.to_owned(),
-        };
         self.within(replaced, |walk| {
             walk.visit_stmt(statement);
         });
@@ -144,11 +141,12 @@ impl Walk<'_> {
         for (statement, replaced) in class.body.iter().zip(replaced(&class.body)) {
             let name = defined(statement);
             let Run { ignored, left_out } = self.of_file.run(class, name);
-            let function = statement.as_function_def_stmt();
-            let own = function.map_or_default(|function| said.of_name(&function.name));
+            let around = self.ignored;
+            self.ignored = around.max(ignored);
             self.within(left_out, |walk| {
-                walk.member(statement, replaced, own.max(ignored));
+                walk.member(statement, replaced, &said);
             });
+            self.ignored = around;
         }
         self.classes.pop();
     }

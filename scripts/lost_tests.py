@@ -91,6 +91,13 @@ def findings_of(status, report, version):
     return [{"kind": "run_failed", "name": None, "file": version, "count": None}]
 
 
+def found(status, report):
+    """The findings of the version at hand, without which there is nothing to judge."""
+    if status not in FOUND_OR_NOT:
+        sys.exit(f"testloss ended with {status}")
+    return findings_of(status, report, "testloss")
+
+
 def bytes_of(command, env=None):
     run = subprocess.run(command, stdout=subprocess.PIPE, env=env, check=False)
     if run.returncode != 0:
@@ -151,16 +158,20 @@ def text_at(revision, path):
     return output(["git", "show", f"{revision}:{path}"]) if is_there else ""
 
 
-def way_from(revision, path):
-    """Where the change begins, its commits that changed the file at `path`, the oldest first, and its end. A
-    pull request is tested as a merge of its branch into the revision. What it adds is then that branch."""
+def ways_from(revision, path):
+    """Each way of the change: where it begins, its commits that changed the file at `path`, the oldest first, and
+    its end. A pull request is tested as a merge of its branch into the revision. What it adds is then that
+    branch, and what was changed in the working tree since the merge."""
     begins, tip, end = revision, "HEAD", WORKING_TREE
     parents = output(["git", "rev-parse", "HEAD^@"]).split()
     if len(parents) == 2 and parents[0] == output(["git", "rev-parse", f"{revision}^{{commit}}"]).strip():
         tip = end = parents[1]
         begins = output(["git", "merge-base", *parents]).strip()
     changed = output(["git", "log", "--first-parent", "--reverse", "--format=%H", f"{begins}..{tip}", "--", path])
-    return begins, changed.split(), end
+    ways = [(begins, changed.split(), end)]
+    if end is not WORKING_TREE and output(["git", "status", "--porcelain"]):
+        ways.append((output(["git", "rev-parse", "HEAD"]).strip(), [], WORKING_TREE))
+    return ways
 
 
 def stretches(way, has_reasons):
@@ -177,9 +188,7 @@ def judge(start, end, folder):
     programs = [program_of(revision) for revision in (end, start)]
     with ThreadPoolExecutor() as both:
         new, old = both.map(lambda program: look(program, start, folder), programs)
-    if new[0] not in FOUND_OR_NOT:
-        sys.exit(f"testloss ended with {new[0]}")
-    findings = either(findings_of(*new, "testloss"), findings_of(*old, "older testloss"))
+    findings = either(found(*new), findings_of(*old, "older testloss"))
     settings_changed = text_at(start, SETTINGS) != text_at(end, SETTINGS)
     try:
         return judged(findings, text_at(start, REASONS), text_at(end, REASONS), settings_changed)
@@ -196,22 +205,22 @@ def judge_stretch(start, end):
 
 def altogether(revision):
     """What is lost since the revision as it looks now, whatever its reasons are called by now."""
-    status, report = look(program_of(WORKING_TREE), revision, ".")
-    lost = map(described, findings_of(status, report, "testloss"))
+    lost = map(described, found(*look(program_of(WORKING_TREE), revision, ".")))
     return [f"  {loss}" for loss in sorted(lost)] or ["  nothing"]
 
 
 def main(revision):
-    way = stretches(way_from(revision, REASONS), lambda commit: text_at(commit, REASONS) != "")
+    ways = ways_from(revision, REASONS)
+    all_stretches = [one for way in ways for one in stretches(way, lambda commit: text_at(commit, REASONS) != "")]
     is_red = False
-    for start, end in way:
+    for start, end in all_stretches:
         faults, added = judge_stretch(start, end)
         is_red = is_red or bool(faults)
         name = "the working tree" if end is WORKING_TREE else end[:7]
         print(f"From {start[:7]} to {name}:")
         print("\n".join(f"  {line}" for line in faults or added or ["no test and no assertion was lost"]))
     # What only the merge itself lost stands in no stretch.
-    if way and way != [(revision, WORKING_TREE)]:
+    if all_stretches and all_stretches != [(revision, WORKING_TREE)]:
         print(f"Altogether since {revision[:7]}, for the review:", *altogether(revision), sep="\n")
     if is_red:
         print(f"{REASONS} says how a reason is given. If a loss was not meant, bring the test back.")

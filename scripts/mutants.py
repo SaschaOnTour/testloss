@@ -14,13 +14,15 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import Counter
 
 OUTCOMES = "target/turtles/outcomes.jsonl"
 REMEMBERED = ".turtles"
 GOOD = ("caught", "timeout")
-# How many of a hundred mutants of the domain the contracts alone have to notice. It only ever rises:
+# How many of a hundred mutants of the domain the contracts alone have to notice, without those that only ran
+# over their time. It only ever rises:
 # to lower it is to make the contracts weaker, and needs the owner's word.
-BY_CONTRACTS = 73.0
+BY_CONTRACTS = 74.1
 ENDS_WITH_A_RESULT = (0, 2)
 ARGUMENTS = [
     "turtles", "run", "--config", ".cargo/turtles.toml", "--timeout-as-caught",
@@ -46,11 +48,26 @@ def judged(status, rows, killed):
         return 1, left
     if status != 0 or not rows:
         return 1, [f"turtles ended with {status} and {len(rows)} mutants"]
-    return 0, [f"{len(rows)} mutants, {sum(verdict(row) in GOOD for row in rows)} caught"]
+    count = Counter(map(verdict, rows))
+    return 0, [f"{len(rows)} mutants: {count['caught']} caught, {count['timeout']} over their time, "
+               f"{count['unviable']} that do not compile"]
+
+
+def counter_of(group, root="/sys/fs/cgroup"):
+    """The file that counts the processes the kernel killed in this group, as /proc/self/cgroup names it, and in
+    those within it. Without one it is the file for the whole machine, where those of others count too."""
+    path = next((line[3:] for line in group.splitlines() if line.startswith("0::/")), None)
+    if path is None or ".." in path.split("/"):
+        return "/proc/vmstat"
+    parts = [part for part in path.split("/") if part]
+    around = ["/".join([root, *parts[:depth], "memory.events"]) for depth in range(len(parts), -1, -1)]
+    return next(filter(os.path.exists, around), "/proc/vmstat")
 
 
 def killed_by_the_kernel():
-    with open("/proc/vmstat", encoding="utf-8") as f:
+    with open("/proc/self/cgroup", encoding="utf-8") as f:
+        counter = counter_of(f.read())
+    with open(counter, encoding="utf-8") as f:
         return next(int(line.split()[1]) for line in f if line.startswith("oom_kill "))
 
 
@@ -73,7 +90,8 @@ def noticed(status, rows, killed, wanted):
     built = [row for row in rows if verdict(row) != "unviable"]
     if killed or status not in ENDS_WITH_A_RESULT or not built:
         return 1, [f"turtles ended with {status}, {len(built)} mutants and {killed} processes killed for lack of memory"]
-    left = [row for row in built if verdict(row) not in GOOD]
+    # One that runs over its time was noticed by no contract, and how long it takes is another each time.
+    left = [row for row in built if verdict(row) != "caught"]
     # Cut off and not rounded, so that it never says more than was noticed.
     share = 1000 * (len(built) - len(left)) // len(built) / 10
     said = f"the contracts alone notice {len(built) - len(left)} of {len(built)} faults, {share} %"

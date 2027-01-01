@@ -204,7 +204,8 @@ impl Walk<'_> {
             owner: around.block.owner.to_owned(),
             cases: marks.cases,
             body: normalised(body),
-            contract: contract(attributes, around.block.invariants, around.built),
+            contract: contract(attributes, around.block.invariants),
+            built: around.built.clone(),
             name,
             ..Function::default()
         }

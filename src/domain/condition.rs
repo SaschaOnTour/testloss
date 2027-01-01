@@ -28,6 +28,12 @@ pub(crate) enum Condition {
     Any(Vec<Self>),
 }
 
+impl Default for Condition {
+    fn default() -> Self {
+        Self::ALWAYS
+    }
+}
+
 /// Names and the values they are given.
 type Known<'c> = Vec<(&'c str, bool)>;
 
@@ -69,11 +75,12 @@ impl Condition {
 
     /// The same for those builds in which tests run.
     #[ensures(ret.is_none_or(|truth| [true, false].iter().all(|set| self.holds_if(&|name| *set || name == TEST) == truth)))]
+    #[ensures(self.names().is_empty() -> ret.is_some())]
     pub(crate) fn truth_in_tests(&self) -> Option<bool> {
         self.truth_if(vec![(TEST, true)])
     }
 
-    /// Whether the other one holds in every build in which this one does. Tests are taken to be built with
+    /// Whether the other one is certain to hold in every build in which this one does. Tests are taken to be built with
     /// debug assertions, as they are unless somebody asks for something else.
     #[ensures(self == other -> ret)]
     #[ensures(ret -> [true, false].iter().all(|set| !self.holds_if(&|_| *set) || other.holds_if(&|_| *set)))]

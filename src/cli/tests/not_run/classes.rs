@@ -121,6 +121,15 @@ fn a_test_runs_as_long_as_one_class_runs_it() {
             "class TestA(Base):\n    test_a = None",
             "class Between(Base):\n    test_a = None\nclass TestA(Between): pass",
             "class Between(Base): pass\nclass Renamed(Between): pass",
+            // The name means something else in the end.
+            "class TestA(Base): pass\nTestA = None",
+            "class TestA(Base): pass\ndel TestA",
+            "class TestA(Base): pass\nclass TestA: pass",
+            "class TestA(Base): pass\n@pytest.mark.skip\nclass TestA(Base): pass",
+            "class TestA(Base):\n    if True: test_a = None",
+            // The first base goes before the second with all that it has from others.
+            "class Other:\n    test_a = None\nclass TestA(Other, Base): pass",
+            "class Off(Base):\n    __test__ = False\nclass Mid(Off): pass\nclass On:\n    __test__ = True\nclass TestA(Mid, On): pass",
             "",
         ],
         &["test_ignored test_a test_a.py:3 new"],
@@ -132,8 +141,45 @@ fn a_test_runs_as_long_as_one_class_runs_it() {
             "class Between(Base): pass\nclass TestB(Between): pass",
             "@pytest.mark.skip\nclass TestA(Base): pass\nclass TestB(Base): pass",
             "class Renamed(Base, unittest.TestCase): pass",
+            "class TestA(Base): pass\nclass TestB(TestA): pass\nTestA = None",
+            "class TestA(Base):\n    if False: test_a = None",
+            "class TestA(Base):\n    test_a: object",
+            "class TestA(Base):\n    test_a = None\n    del test_a",
+            "class TestA(Base):\n    test_a = Base.test_a",
+            "class Mid(Base): pass\nclass Other:\n    test_a = None\nclass TestA(Mid, Other): pass",
         ],
         &NONE,
         run_by,
     );
+}
+
+/// Another class of the file goes on with what stands in it.
+#[test]
+fn a_class_whose_name_is_taken_runs_in_those_made_of_it() {
+    let source = |more: &str| {
+        format!(
+            "class TestA:\n    def test_a(self):\n        assert x\nclass TestB(TestA): pass\n{more}"
+        )
+    };
+    let taken = edited("test_a.py", &source(""), &source("TestA = None\n"));
+    assert_eq!(taken, NONE);
+    let both = edited(
+        "test_a.py",
+        &source(""),
+        &source("TestA = None\nTestB = None\n"),
+    );
+    assert_eq!(both, ["test_ignored test_a test_a.py:2 new"]);
+}
+
+/// A base that two others share comes behind both of them.
+#[test]
+fn a_shared_base_is_asked_last() {
+    let source = |bases: &str| {
+        let top = "class Top:\n    test_a = None\n";
+        let base = "class Base(Top):\n    def test_a(self):\n        assert x\n";
+        format!("{top}{base}class Left(Top): pass\nclass TestA({bases}): pass\n")
+    };
+    let after = |bases| edited("test_a.py", &source("Base"), &source(bases));
+    assert_eq!(after("Left, Base"), NONE);
+    assert_eq!(after("Left"), ["test_ignored test_a test_a.py:4 new"]);
 }

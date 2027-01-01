@@ -29,6 +29,8 @@ fn a_script_with_wrong_commands_in_a_substitution_is_an_error() {
         "x=$(A=<(y) z; (B=<w; if))",
         "x=$(echo '=<('; if)",
         "x=$(cat <)",
+        "x=$(A=< (y))",
+        "x=$(A=>(if))",
         "x=$(y= |)",
         "x=$(if)",
         "echo \"a $(if) b\"",
@@ -67,6 +69,7 @@ fn what_bash_reads_only_when_it_runs_is_no_error() {
         "echo \"$(if y; then case $x in a | b) echo b ;; esac; fi)\"",
         "echo \"$(case $x in (a) case y in b) z ;; esac ;; esac)\"",
         "x=$(A=<(y $(z); (w)) B=<(y) z)",
+        "x=$(A=>(y) z)",
         "x=$(echo ä; A=<(ö) B=<(ü) z) || y \"${x:0:200}\"",
     ] {
         assert_eq!(code(script), 0, "{script}");

@@ -21,7 +21,7 @@ fail without it; `scripts/check_docs.py` sees to both.
 | INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. | build order: "all its assertions stand in one new test" |
 | INV-12 | A finding with counts counts less after than before. | build order: "fewer"; addition 2 |
 | INV-13 | A test that still stands there but no longer runs is a loss, and so is an assertion that is no longer reached. Of several ways to a test the best one counts. | build order: "newly ignored tests"; owner's word of 2026-12-31 |
-| INV-14 | A condition of a contract that is gone, or no longer checked wherever it was, is a loss, and so is a duty that callers did not have. | owner's word of 2027-01-01 |
+| INV-14 | A condition of a contract that is gone, or no longer checked wherever it was, is a loss, and so is a duty that callers did not have in some build. Only the builds count in which the function is there before and after. | owner's word of 2027-01-01 |
 
 ## Contracts
 
@@ -61,19 +61,21 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
 | `Condition::truth` | | it has a value only if the build in which every name is set and the one in which none is agree with it | INV-13 |
-| `Condition::truth_in_tests` | | the same for builds of the tests | INV-13 |
+| `Condition::truth_in_tests` | | the same for builds of the tests, and always a value if it names nothing | INV-13 |
 | `Condition::implies` | | always of itself; not if one of those two builds has the first and not the second | INV-14 |
 | `Condition::leaves_out` | | never where it holds in all builds of the tests, always where it holds in none | INV-13 |
 | `Condition::how_often_in` | | always and never where that is so in all builds of the tests | INV-13 |
 | `condition::often` | | always if it holds in each run, and never only if it holds in none | INV-13 |
+| `Clause::is_among` | | always if the very same one is there | INV-14 |
+| `contract::asks_more_of_callers` | | only if a `requires` came that was not there as it stands | INV-14 |
 | `contract::is_the_same` | | always for one that has the same body or stands in the same place | INV-14 |
 | `contract::weakened` | | it says so whenever one is no longer checked wherever it was, or callers have a new duty, and never without naming what | INV-14 |
 | `losses::vanished_test` | fewer of the name than before | | INV-12 |
 | `source::taken_in` | | each root is taken in, at least as well as it stands there | INV-13 |
-| `source::best` | | no way leaves a file out less than the result, which is one of the ways | INV-13 |
-| `source::ways` | | what a file on one of the ways takes in is on one too, at least as well as it stands there, and so is each root | INV-13 |
+| `source::for_functions` | | no use of a file leaves it out less than the result | INV-13 |
+| `source::uses` | | what a file takes in, looked for as on that way to it, is among them, at least as well as the file stands there, and so is each root | INV-13 |
 | `source::parts` | | each file that a part means is there, and none runs better than the one that takes it in | INV-13 |
-| `Part::place` | | the file is one of those that there are | INV-13 |
+| `Part::place` | | the file is one of those that there are, and of the places for the way the file itself was taken in | INV-13 |
 | `source::by_path` | | each file is there | INV-13 |
 | `files::losses` | | no more findings than old files, and one for each if none is left; counts fall | INV-2, INV-12 |
 | `files::snapshots` | | nothing is reported only if each body still stands somewhere | INV-2 |
@@ -81,14 +83,16 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `files::data` | | nothing is reported only if each line still stands somewhere | INV-2 |
 | `files::snapshot_body` | | the end of the file; only a whole header is cut off, and only one that insta wrote | INV-9 |
 | `files::split_header` | | what is split and the two lines around it are the whole file; the file begins with such a line and ends with the rest | INV-9 |
-| `files::text` | | only what is binary has none, and a text with a zero byte is not made out of one without | INV-12 |
+| `files::is_binary` | | a zero byte parts the content in two | INV-12 |
+| `files::position` | | what is wanted stands there, and nowhere if there is no place | INV-12 |
+| `files::text` | | only what is binary has none, and a text with a zero byte is not made out of one without; a text marked as UTF-16 always has one, and one marked as UTF-8 is what follows the mark | INV-12 |
 | `Multiset::contain` | | only if all of them have a counterpart | INV-11 |
 | `matching::matched` | | each place goes to one, who wished for it; whoever gets none wished for no free one | INV-11 |
 | `joins::extended` | each that is named holds all the vanished one asserts; the claims are among them | nobody who had a claim as given by its body loses it, and there are no fewer; each new one holds what all it stands for assert together | INV-11 |
 | `joins::groups` | | no place fits someone in two of the groups; whoever fits anywhere is in one | INV-11 |
 | `Joins::take_what_is_free` | | whoever is left finds nothing free | INV-11 |
 | `Joins::gains_one` | | more have a claim than before if it says so, and as many if not | INV-11 |
-| `Joins::settles_at` | | where there is no way, as many have a claim as before | INV-11 |
+| `Joins::settles_at` | | where there is no way, as many have a claim as before; where there is one, it has the claim to that place in the end | INV-11 |
 | `Joins::make_room` | it has no claim | it has the place, and who went for it has none and was not settled; or as many have a claim as before | INV-11 |
 | `Joins::take_back` | | whoever had to go has the place again | INV-11 |
 | `Joins::claim` | all it asserts is free there | it has the place, and so much less is free | INV-11 |
@@ -100,6 +104,7 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `Multiset::remove` | | whether there was one; one less if so, otherwise none | INV-11 |
 | `Role::of` | | a test is called one, and nothing else is | INV-9 |
 | `Counts::of` | | the counts add up to the findings, and so do those of each language | INV-9 |
+| `Function::saying` | | some only if one of the assertions says it | INV-12 |
 | `LeftOut::or_worse` | | nothing is better than the worse of the two | INV-13 |
 | `source::functions` | | no function is dropped, and none runs in a file that does not | INV-1, INV-13 |
 | `blobs::contents` | | one file for each blob asked for | INV-8 |
@@ -139,7 +144,6 @@ results.
 | `Condition::or` | Builds a value and decides nothing. |
 | `Condition::opposite` | Builds a value and decides nothing. |
 | `Function::is_check` | One expression, which a contract could only repeat. |
-| `Function::saying` | One expression, which a contract could only repeat. |
 | `LeftOut::always` | Builds a value and decides nothing. |
 | `losses::vanished_helper` | Builds a value and decides nothing. |
 | `pairing::is_related` | Asked by a contract. |

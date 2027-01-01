@@ -57,6 +57,11 @@ lost() {
   python3 scripts/lost_tests.py "$base" | tee "$logs/lost"
 }
 
+# How many mutants were noticed, and how many only ran over their time, is worth a look each time.
+mutants() {
+  python3 scripts/mutants.py | tee "$logs/mutants"
+}
+
 # Cheap ones first, none of which builds the program.
 start 'format' cargo fmt --check
 start 'spelling' typos
@@ -87,8 +92,9 @@ finish
 [[ -n $base ]] && cat "$logs/lost"
 
 if $mutants; then
-  start 'mutants' python3 scripts/mutants.py
+  start 'mutants' mutants
   finish
+  sed 's/^/     /' "$logs/mutants"
   echo "The gate is green."
 else
   echo "Green so far. The mutants were left out, so this is not the whole gate."

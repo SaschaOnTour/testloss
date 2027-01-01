@@ -199,14 +199,25 @@ fn without_return(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
+/// What a text in UTF-8 can begin with. It is no part of the text.
+const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
+
+/// Whether the two bytes stand at the beginning that say so, in one order or the other.
+fn is_utf16(content: &[u8]) -> bool {
+    matches!(content, [0xff, 0xfe, ..] | [0xfe, 0xff, ..])
+}
+
 /// A zero byte says that a file is no text. That is how `git` tells the two apart.
+#[ensures(ret == (content.split(|byte| *byte == 0).count() > 1))]
 fn is_binary(content: &[u8]) -> bool {
     content.contains(&0)
 }
 
 /// The text in the file as UTF-8, without the mark at its beginning that names another encoding. Only with
 /// that mark a text can hold zero bytes.
-#[ensures(ret.is_none() -> is_binary(content))]
+#[ensures(ret.is_none() == (is_binary(content) && !is_utf16(content)))]
+#[ensures(is_utf16(content) -> ret.as_ref().is_some_and(|text| text.len() <= 3 * (content.len() / 2 - 1)))]
+#[ensures(content.strip_prefix(UTF8_MARK).is_some_and(|rest| !is_binary(rest)) -> ret.as_deref() == content.strip_prefix(UTF8_MARK))]
 #[ensures(ret.as_ref().is_some_and(|text| is_binary(text)) -> is_binary(content))]
 pub(super) fn text(content: &[u8]) -> Option<Cow<'_, [u8]>> {
     let units = |order: fn([u8; 2]) -> u16, rest: &[u8]| {
@@ -238,6 +249,8 @@ pub(super) fn split_header(content: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&rest[..end], &rest[end + END.len()..]))
 }
 
+#[ensures(ret.is_none_or(|at| content[at..].starts_with(wanted)))]
+#[ensures(ret.is_none() -> !(0..content.len()).any(|at| content[at..].starts_with(wanted)))]
 fn position(content: &[u8], wanted: &[u8]) -> Option<usize> {
     content.windows(wanted.len()).position(|w| w == wanted)
 }

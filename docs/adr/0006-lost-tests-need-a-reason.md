@@ -29,7 +29,8 @@ A pull request is tested as a merge of its branch into the base. Seen from there
 step, so the stretches follow the branch, from where it began to its last commit. A branch that took in the
 base midway has commits from before that, which are judged against the newer base; rebase such a one.
 What only the merge itself lost, by the way a conflict was solved, belongs to no commit of the branch. It stands in
-the list of all that is lost since the base, which is for the review and turns nothing red.
+the list of all that is lost since the base, which is for the review and turns nothing red. If that list cannot be
+made, the gate is red. What was changed in the working tree since the merge is a stretch of its own.
 
 The file belongs to the gate. `testloss` does not read it, and its report always shows every loss.
 

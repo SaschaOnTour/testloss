@@ -6,7 +6,7 @@ program does. `docs/invariants.md` says what must always hold, `docs/adr/` why t
 ## Before a change is done
 
 ```bash
-nix develop -c scripts/gate.sh           # the whole gate, about 8 minutes
+nix develop -c scripts/gate.sh           # the whole gate, 7 to 10 minutes
 nix develop -c scripts/gate.sh --quick   # without the mutants, about 20 seconds, for in between
 ```
 

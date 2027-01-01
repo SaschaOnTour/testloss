@@ -36,9 +36,11 @@ fn a_condition_has_to_stay_wherever_it_was_checked() {
             assert!(is_less(std::slice::from_ref(one), &[]), "{one:?}");
             for (index, other) in checked.iter().enumerate() {
                 let (one, other) = (std::slice::from_ref(one), std::slice::from_ref(other));
+                // What a caller has to see to may not be checked in more builds either.
+                let is_same = duty != Caller || one == other;
                 assert_eq!(
                     is_less(one, other),
-                    !enough.contains(&index),
+                    !(enough.contains(&index) && is_same),
                     "{one:?} {other:?}"
                 );
             }

@@ -2,7 +2,7 @@
 
 use crate::domain::condition::Condition;
 use crate::domain::function::{Ignored, LeftOut};
-use crate::domain::source::{ByFile, ByWay, Part, Source, is_complete, taken_in};
+use crate::domain::source::{ByFile, ByUse, For, Part, Source, is_complete, taken_in};
 
 pub(super) fn left_out(ignored: Ignored) -> LeftOut {
     LeftOut {
@@ -54,13 +54,16 @@ fn what_a_file_takes_in_is_taken_in_as_well_as_the_file_itself() {
     let right = by_file(&[("lib", Never), ("a", Never), ("b", Never)]);
     assert_eq!(taken_in(&sources, &by_file(&[("lib", Never)])), right);
     // A run begins at the first of them.
-    let ways = |files: &[(&str, Ignored)]| -> ByWay {
+    let uses = |files: &[(&str, Ignored)]| -> ByUse {
         let files = by_file(files).into_iter();
-        files
-            .map(|(file, left_out)| ((file.clone(), file == "lib" || file == "alone"), left_out))
-            .collect()
+        let both = files.flat_map(|(file, left_out)| {
+            let as_from_root = file == "lib" || file == "alone";
+            [For::ItsFunctions, For::ItsParts { as_from_root }]
+                .map(|what| ((file.clone(), what), left_out.clone()))
+        });
+        both.collect()
     };
-    let is_right = |files| is_complete(&ways(files), &sources);
+    let is_right = |files| is_complete(&uses(files), &sources);
     assert!(is_right(&[("lib", Never), ("a", Never), ("b", Never)]));
     for wrong in [
         &[("lib", Never)][..],
@@ -130,4 +133,24 @@ fn a_file_taken_in_under_each_of_two_conditions_is_always_there() {
     let found = |second| taken_in(&sources(second), &roots)["a"].ignored;
     assert_eq!(found(other), Ignored::Never);
     assert_eq!(found(unix), Ignored::Sometimes);
+}
+
+#[test]
+fn what_a_file_takes_in_depends_on_how_it_is_taken_in_itself() {
+    use Ignored::{Never, Sometimes};
+    let [unix, other] = [
+        Condition::named("unix"),
+        Condition::named("unix").opposite(),
+    ];
+    let mut lib = source("lib", &[(&["a"], Ignored::Never), (&["a"], Ignored::Never)]);
+    lib.parts[0].when = unix;
+    lib.parts[0].is_like_a_root = true;
+    lib.parts[1].when = other;
+    let mut a = source("a", &[(&["below"], Ignored::Never)]);
+    a.parts[0].places_from_root = vec!["beside".to_owned()];
+    let sources = [lib, a, source("below", &[]), source("beside", &[])];
+    let found = taken_in(&sources, &by_file(&[("lib", Ignored::Never)]));
+    for (file, ignored) in [("a", Never), ("below", Sometimes), ("beside", Sometimes)] {
+        assert_eq!(found[file].ignored, ignored, "{file}");
+    }
 }

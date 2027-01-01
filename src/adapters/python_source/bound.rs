@@ -8,7 +8,7 @@ use ruff_python_ast::{
 };
 
 use super::flow::blocks;
-use crate::domain::function::Ignored;
+use crate::domain::function::{Ignored, LeftOut};
 
 /// Names that are bound, without those that the functions and classes in the code bind for themselves.
 #[derive(Default)]
@@ -109,12 +109,17 @@ impl<'a> Visitor<'a> for Bound {
     }
 }
 
+const TAKEN: &str = "something else of the same name follows and takes its place";
+
 /// For each statement that defines a name how far something behind it in the block takes that name.
-pub(super) fn replaced(block: &[Stmt]) -> Vec<Ignored> {
+pub(super) fn replaced(block: &[Stmt]) -> Vec<LeftOut> {
     let mut later = Taken::new();
     let from_the_end = block.iter().rev().map(|statement| {
         let taken = defined(statement).and_then(|name| later.get(name));
-        let taken = taken.copied().unwrap_or_default();
+        let taken = LeftOut {
+            ignored: taken.copied().unwrap_or_default(),
+            because: TAKEN.to_owned(),
+        };
         for (name, own) in taken_by(statement) {
             let known = later.entry(name).or_default();
             *known = own.max(*known);
@@ -124,6 +129,25 @@ pub(super) fn replaced(block: &[Stmt]) -> Vec<Ignored> {
     let mut replaced: Vec<_> = from_the_end.collect();
     replaced.reverse();
     replaced
+}
+
+/// The names that have a meaning at the end of the block by what stands in it.
+pub(super) fn meant(block: &[Stmt]) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for statement in block {
+        let bound = taken_by(statement).into_iter();
+        if statement.is_delete_stmt() {
+            bound.for_each(|(name, _)| {
+                names.remove(&name);
+            });
+        } else {
+            let bound = bound.filter(|(name, own)| {
+                *own != Ignored::Never || defined(statement) == Some(name.as_str())
+            });
+            names.extend(bound.map(|(name, _)| name));
+        }
+    }
+    names
 }
 
 /// Names, and how far each of them is given to something else.
@@ -165,7 +189,8 @@ fn taken_by(statement: &Stmt) -> Taken {
 
 /// How far a statement without blocks gives the name it binds to something else.
 fn takes(statement: &Stmt, name: &str) -> Ignored {
-    // `test_a: object` gives it no value, and `test_a = wrapped(test_a)` is the same test still.
+    // `test_a: object` gives it no value, and `test_a = wrapped(test_a)` is the same test still, as is
+    // `test_a = Base.test_a`.
     let has_value = statement
         .as_ann_assign_stmt()
         .is_none_or(|one| one.value.is_some());
@@ -195,8 +220,11 @@ impl<'n> Mentions<'n> {
 
 impl<'a> Visitor<'a> for Mentions<'_> {
     fn visit_expr(&mut self, expression: &'a Expr) {
-        let name = expression.as_name_expr();
-        self.is_read |= name.is_some_and(|name| name.ctx.is_load() && name.id == self.name);
+        self.is_read |= match expression {
+            Expr::Name(name) => name.ctx.is_load() && name.id == self.name,
+            Expr::Attribute(member) => member.attr.as_str() == self.name,
+            _ => false,
+        };
         walk_expr(self, expression);
     }
 }

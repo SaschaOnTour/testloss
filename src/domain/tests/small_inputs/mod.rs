@@ -153,15 +153,14 @@ fn every_two_states_of_a_function_keep_the_contracts_of_its_losses() {
 fn every_two_small_contracts_keep_the_contracts_of_what_became_weaker() {
     let mut clauses = Vec::new();
     for duty in [Duty::Caller, Duty::Function, Duty::Both] {
-        for there in [Condition::ALWAYS, Condition::named("x")] {
-            clauses.extend(["x", "y"].map(|one| clause(duty, one, there.clone())));
-        }
+        clauses.extend(["x", "y"].map(|one| clause(duty, one, Condition::ALWAYS)));
+        clauses.push(clause(duty, "x", Condition::named("x")));
     }
     let contracts = lists(&clauses, 2);
     let contracts: Vec<_> = contracts.iter().collect();
     let state = [function("a", false, &["x"])];
     let states = in_each_way(&state, &contracts, |f, one| f.contract.clone_from(one));
-    assert_eq!(each_two_states(&states), 157 * 157);
+    assert_eq!(each_two_states(&states), 91 * 91);
 }
 
 #[test]

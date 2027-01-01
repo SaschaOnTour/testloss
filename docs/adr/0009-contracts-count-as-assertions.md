@@ -27,7 +27,11 @@ Whether one condition asks for more than another cannot be told in general.
   another type, often with the same body, would take its place. The type as it is written goes first, with its
   path and arguments, and then its name alone, since a type may move or get another parameter. An `#[invariant]` at an `impl` is one of each
   method with `self`, as `contracts` has it.
-- A new `requires` is a loss, since callers have to see to more. A new `ensures` or `invariant` is none.
+- Only the builds count in which the function is there before and after. With more names in the conditions than
+  can be tried it is not certain that one holds wherever another does, and then the change is reported. What did
+  not change needs no such answer.
+- A new `requires` is a loss, since callers have to see to more. So is one that is checked in more builds than
+  before, since the callers in those did not have to see to it. A new `ensures` or `invariant` is none.
 - A condition that was changed is one that is gone and one that is new. The report shows both as they stand
   in the file.
 - A new duty of the caller needs more than the name to say that it is the same function: its place, its body, or

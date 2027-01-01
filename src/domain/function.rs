@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use contracts::ensures;
 
+use super::condition::Condition;
 use super::contract::Clause;
 
 /// Where a function's name stands.
@@ -77,6 +78,8 @@ pub(crate) struct Function {
     pub(crate) assertions: Vec<Assertion>,
     /// What `#[requires]`, `#[ensures]` and `#[invariant]` ask for. These are not among the assertions.
     pub(crate) contract: Vec<Clause>,
+    /// The builds in which it is there.
+    pub(crate) built: Condition,
     /// How many assertions stand there that are never reached or compare constants. They check
     /// nothing, and are not among the others.
     pub(crate) idle: usize,
@@ -99,6 +102,7 @@ impl Function {
     }
 
     /// How many of its assertions say `what`.
+    #[ensures((ret > 0) == self.assertions.iter().any(|one| one.says == what))]
     pub(crate) fn saying(&self, what: Says) -> usize {
         self.assertions.iter().filter(|a| a.says == what).count()
     }

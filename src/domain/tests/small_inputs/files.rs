@@ -62,12 +62,18 @@ fn every_two_small_contents_keep_the_contracts_of_the_files() {
         path: "a".to_owned(),
         content: content.clone(),
     };
-    let contents: Vec<_> = lists(b"\0\r\na", 3).iter().map(file).collect();
+    let mut contents = lists(b"\0\r\na", 3);
+    // The same behind each mark that a text can begin with.
+    for mark in [&b"\xff\xfe"[..], b"\xfe\xff", b"\xef\xbb\xbf"] {
+        let plain = lists(b"\0\na", 2).into_iter();
+        contents.extend(plain.map(|content| [mark, &content].concat()));
+    }
+    let contents: Vec<_> = contents.iter().map(file).collect();
     let seen = each_two(&contents, |before, after| {
         snapshots(&[before], &[after]);
         data(&[before], &[after]);
     });
-    assert_eq!(seen, 85 * 85);
+    assert_eq!(seen, 124 * 124);
 }
 
 /// Three files, each of which takes in each other one always, under a condition, or not at all.
@@ -85,6 +91,8 @@ fn every_way_three_files_take_each_other_in_keeps_the_contracts() {
         .collect();
     for graph in &graphs {
         let mut ways = graph.iter();
+        // From a root the other one of the two stands there.
+        let third = |one, two| FILES.into_iter().find(|file| ![one, two].contains(file));
         let sources = FILES.map(|file| Source {
             file: file.to_owned(),
             functions: vec![function(file, true, &["x"])],
@@ -95,7 +103,10 @@ fn every_way_three_files_take_each_other_in_keeps_the_contracts() {
                 .filter_map(|(other, way)| {
                     way.map(|ignored| Part {
                         places: vec!["none".to_owned(), (*other).to_owned()],
-                        places_from_root: vec![(*other).to_owned(), "none".to_owned()],
+                        places_from_root: third(file, *other)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
                         is_like_a_root: false,
                         when: when(ignored),
                         because: String::new(),
