@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - 2027-01-01
+## [0.2.0] - 2027-01-02
 
 ### Added
 - `case changed` for the call of a shell helper that is there with other words, with both sides. It was
@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A change that took a name or a pattern out of `testloss.toml`, or excluded a file, hid what the same
   change lost. The configuration of the older revision now counts as well, also where it is a link or a link
   took its place.
+- A shell script with many `case` in each other could keep the program busy for minutes. More than six are an
+  error now. A `( case … esac )` in one line was refused as wrong syntax.
 - A new test is no longer taken for a vanished one only because both hold an assertion that other tests
   have too. Nine of ten words of the two have to be the same then, or the old one is reported as vanished.
 

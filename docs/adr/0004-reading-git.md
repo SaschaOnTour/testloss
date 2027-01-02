@@ -16,7 +16,8 @@ out what `export-ignore` marks. git runs so that it takes no locks and fetches n
 
 A linked source file is not read, since what it leads to is read by itself. The configuration is another
 matter: there `git cat-file --follow-symlinks` gives what a link led to in the older revision, or a link that
-a change puts in its place would hide what was configured before.
+a change puts in its place would hide what was configured before. A link that led to no file there is an
+error, as it is in the working tree. One that leads out of the repository is pointed out in the report.
 
 ## Consequences
 

@@ -3,8 +3,8 @@
 //! The arguments of such a call are its identity, so a call with another word in it is another one. But
 //! mostly it is the old one, edited. It is taken for that if it shares an argument with the old one that
 //! no third call holds, such as a label or the command that is tried, or if most of its words are the same.
-//! Of several that share one, the most alike goes first: two expectations that changed places share their
-//! labels and their results with two calls.
+//! Of several pairs that fit, the most alike goes first, whatever the calls are named: two expectations that
+//! changed places share their labels and their results with two calls.
 //! The edit is reported all the same: it can be the expected result that turned around.
 
 use std::cell::OnceCell;
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use contracts::ensures;
 
 use super::function::Function;
-use super::likeness::{Lexicon, likeness, words};
+use super::likeness::{ALL, Lexicon, likeness, words};
 use super::matching::matched;
 
 /// How much of a hundred words two calls must have in common. That is less than a rename needs, since it
@@ -24,23 +24,49 @@ pub(super) const ALIKE: usize = 80;
 /// The names of the calls that hold an argument.
 type Holders<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
-/// What shows that one call became another, the strongest first. Each round adds to what the one before it
-/// takes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What shows that one call became another, with how much the two must be alike.
+#[derive(Clone, Copy)]
 enum Round {
-    ByAnArgumentAndWords,
-    ByAnArgument,
-    All,
+    ByAnArgument(usize),
+    /// Or by an argument, however much they are alike.
+    ByWords(usize),
 }
 
-const ROUNDS: [Round; 3] = [Round::ByAnArgumentAndWords, Round::ByAnArgument, Round::All];
+/// The strongest first. Each takes what the one before it takes, and the pairs that are a little less alike.
+/// By their words it goes down to what is `least` in the lexicon.
+fn rounds(least: usize) -> Vec<Round> {
+    let levels = (0..=ALL).rev();
+    let by_words = levels.clone().filter(|much| *much >= least);
+    let by_argument = levels.map(Round::ByAnArgument);
+    by_argument.chain(by_words.map(Round::ByWords)).collect()
+}
 
-/// The new calls that may be what became of an old one, the most alike first.
+/// The places of new calls, each with how much it is like the old one, the most alike first.
+type Ranked = Vec<(Reverse<usize>, usize)>;
+
+/// The new calls that may be what became of an old one.
 struct Candidates {
-    /// Each with how much it is alike.
-    by_argument: Vec<(Reverse<usize>, usize)>,
-    /// Only looked for when it is asked for: most calls find theirs by an argument.
-    by_words: OnceCell<Vec<usize>>,
+    by_argument: Ranked,
+    /// Those that are [`ALIKE`]. Only looked for when it is asked for: most calls find theirs by an argument.
+    by_words: OnceCell<Ranked>,
+}
+
+impl Candidates {
+    fn in_the(&self, round: Round, by_words: impl FnOnce() -> Ranked) -> Vec<usize> {
+        match round {
+            Round::ByAnArgument(least) => at_least(least, &self.by_argument).collect(),
+            Round::ByWords(least) => {
+                let by_argument = self.by_argument.iter().map(|(_, place)| *place);
+                let by_words = self.by_words.get_or_init(by_words);
+                by_argument.chain(at_least(least, by_words)).collect()
+            }
+        }
+    }
+}
+
+fn at_least(least: usize, ranked: &Ranked) -> impl Iterator<Item = usize> {
+    let enough = ranked.iter().take_while(move |(much, _)| much.0 >= least);
+    enough.map(|(_, place)| *place)
 }
 
 /// For each of the calls that are `gone` the one of the `new` ones that it became. Each of these stands for
@@ -92,23 +118,16 @@ pub(super) fn successors(
     });
     let candidates: Vec<_> = candidates.collect();
     let wishes = |round: &Round, asker: usize| {
-        let Candidates {
-            by_argument,
-            by_words,
-        } = &candidates[asker];
-        let least = match round {
-            Round::ByAnArgumentAndWords => ALIKE,
-            Round::ByAnArgument | Round::All => 0,
-        };
-        let by_argument = by_argument.iter();
-        let by_argument = by_argument.filter(|(Reverse(much), _)| *much >= least);
-        let mut wishes: Vec<_> = by_argument.map(|(_, place)| *place).collect();
-        if *round == Round::All && is_call(gone[asker]) {
-            wishes.extend(by_words.get_or_init(|| lexicon.alike(&gone[asker].name)));
-        }
-        wishes
+        let call = gone[asker];
+        candidates[asker].in_the(*round, || {
+            if is_call(call) {
+                lexicon.alike(&call.name)
+            } else {
+                Ranked::new()
+            }
+        })
     };
-    let became = matched(gone.len(), &ROUNDS, wishes);
+    let became = matched(gone.len(), &rounds(lexicon.least), wishes);
     (0..gone.len())
         .map(|place| became.get(&place).copied())
         .collect()

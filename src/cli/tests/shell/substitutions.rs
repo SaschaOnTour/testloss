@@ -97,6 +97,11 @@ fn commands_that_stand_too_deep_in_each_other_are_an_error() {
         run.stderr
     );
     assert_eq!(code(&nested(2_000)), 2);
+    let cases = |depth: usize| {
+        let (open, close) = ("case x in (y) ", " ;; esac");
+        format!("echo $({}x{})", open.repeat(depth), close.repeat(depth))
+    };
+    assert_eq!([6, 7].map(|depth| code(&cases(depth))), [0, 2]);
     // A value that is a process counts as one more.
     let value = |depth: usize| {
         nested(depth)

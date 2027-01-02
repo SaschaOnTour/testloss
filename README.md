@@ -259,8 +259,17 @@ A change of the configuration does not hide what the same change lost. If the fi
 revision, its names and patterns count as well, and the report says so for each that is gone from it.
 A file that it newly excludes is compared once more, unless the change brought the file itself. One that it
 gives another language is read in each tree in the language it had there. If the
-older revision has no such file, the one there is counts for both. If the older one is broken, the run ends
-with exit code 2.
+older revision has no such file, the one there is counts for both. If the older one is broken, or a link
+that leads to no file, the run ends with exit code 2.
+
+A change that repairs such a configuration would stay red until it is merged, since the older revision is
+still broken. Until then, name the repaired one under a path that the older revision does not have. It counts
+for both trees, and the report says so:
+
+```bash
+cp testloss.toml testloss-repaired.toml
+testloss --base origin/main --config testloss-repaired.toml
+```
 
 ## What it does not find
 

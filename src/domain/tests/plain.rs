@@ -23,18 +23,17 @@ impl<'a> Lexicon<'a> {
     }
 }
 
-/// Whether these are the places of all that are enough like the piece, the most alike first.
+/// Whether these are all that are enough like the piece, with how much, the most alike first.
 pub(in crate::domain) fn are_alike(
-    places: &[usize],
+    found: &[(Reverse<usize>, usize)],
     lexicon: &Lexicon,
     piece: &Multiset<&str>,
 ) -> bool {
-    let much = |place: &usize| likeness(piece, &lexicon.piece(*place));
-    let all = 0..lexicon.sizes.len();
-    let all = all.filter(|place| piece.len() > 0 && much(place) >= lexicon.least);
-    let mut all: Vec<_> = all.collect();
-    all.sort_by_key(|place| Reverse(much(place)));
-    places == all
+    let all = (0..lexicon.sizes.len()).map(|place| (likeness(piece, &lexicon.piece(place)), place));
+    let all = all.filter(|(much, _)| piece.len() > 0 && *much >= lexicon.least);
+    let mut all: Vec<_> = all.map(|(much, place)| (Reverse(much), place)).collect();
+    all.sort_unstable();
+    found == all
 }
 
 /// Whether each call that is named may be what became of the old one, and no other one that may be is free

@@ -8,7 +8,7 @@ use contracts::{ensures, requires, test_ensures};
 use super::multiset::Multiset;
 
 /// The likeness of what is the same.
-const ALL: usize = 100;
+pub(super) const ALL: usize = 100;
 
 /// The names, numbers and words of a piece of code. Signs say little: all code has the same few.
 pub(super) fn words(code: &str) -> Multiset<&str> {
@@ -58,10 +58,10 @@ impl<'a> Lexicon<'a> {
         }
     }
 
-    /// The places of the pieces that are so much like this one, the most alike first. One without any word
-    /// is like none.
+    /// How much the pieces are like this one, each with its place, if it is enough. The most alike come
+    /// first. One without any word is like none.
     #[test_ensures(super::tests::plain::are_alike(&ret, self, &words(code)))]
-    pub(super) fn alike(&self, code: &str) -> Vec<usize> {
+    pub(super) fn alike(&self, code: &str) -> Vec<(Reverse<usize>, usize)> {
         let piece = words(code);
         let mut shared = vec![0; self.sizes.len()];
         for (word, count) in piece.counts() {
@@ -80,6 +80,6 @@ impl<'a> Lexicon<'a> {
             .filter(|(Reverse(much), _)| *much >= self.least)
             .collect();
         alike.sort_unstable();
-        alike.into_iter().map(|(_, place)| place).collect()
+        alike
     }
 }

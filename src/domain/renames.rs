@@ -97,7 +97,7 @@ pub(super) fn nobody_is_overlooked(
         let alike = lexicon.alike(&old.body);
         !alike
             .iter()
-            .any(|place| holds_all_assertions(free[*place], old))
+            .any(|(_, place)| holds_all_assertions(free[*place], old))
     })
 }
 
@@ -229,7 +229,8 @@ impl<'a> Search<'a> {
         let lexicon = lexicon(&new);
         let of_old = |old: &Check| {
             let places = if known.hold_all_of(old.function) {
-                lexicon.alike(&old.function.body)
+                let alike = lexicon.alike(&old.function.body).into_iter();
+                alike.map(|(_, place)| place).collect()
             } else {
                 self.sharing_an_assertion(old)
             };

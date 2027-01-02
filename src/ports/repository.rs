@@ -35,8 +35,8 @@ pub(crate) struct RepositoryError(pub(crate) String);
 
 /// Reads the two trees.
 pub(crate) trait Repository: Send + Sync {
-    /// What stood in the file of this path in `revision`, if it was there. A link is followed
-    /// to where it leads, if that is in the revision too.
+    /// What stood in the file of this path in `revision`, if it was there. A link is followed to where it
+    /// leads, if that is in the revision too. One that leads to no file is an error.
     fn file(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError>;
 
     /// The files of `revision` and of the working tree whose path is `wanted`, and no other one is read.

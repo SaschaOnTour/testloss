@@ -136,3 +136,46 @@ fn of_two_that_share_an_argument_with_the_new_one_the_more_alike_gets_it() {
         "into: run zeta \"a b c d e\" f g h"
     );
 }
+
+/// The one with the same argument has no word in common with the new one, and the other one has them all.
+#[test]
+fn what_shares_an_argument_goes_first_however_little_else_is_the_same() {
+    let settings = (
+        "testloss.toml",
+        "shell.helpers.\"a-tests.sh\" = [\"run\", \"try\"]\n",
+    );
+    let repo = Repo::changed(
+        &[settings, ("a-tests.sh", "run \"-+\"\ntry \"--\"\n")],
+        &[settings, ("a-tests.sh", "run \"--\"\n")],
+    );
+    let text = repo.run().stdout;
+    assert!(text.contains("run \"-+\": test vanished"), "{text}");
+}
+
+/// The first two share an argument of their own with the new one, and the last two only most of its words.
+#[test]
+fn of_two_old_calls_the_more_alike_gets_the_new_one_whatever_it_is_called() {
+    let push =
+        |result: &str, what: &str| format!("run {result} \"git push --force origin {what}\"");
+    let words = |own: &str| format!("run \"a b c d e f g h {own}\"");
+    for (less, more, now) in [
+        (push("block", "a-b"), push("pass", "c"), push("block", "c")),
+        (
+            push("reject", "a-b"),
+            push("pass", "c"),
+            push("reject", "c"),
+        ),
+        (words("1 2"), words("3 4"), words("3 5")),
+        (words("6 7"), words("3 4"), words("3 5")),
+    ] {
+        for before in [[&*less, &more], [&more, &less]] {
+            let mut said = became(&before, &[&now]);
+            let gone = said.iter().position(|line| line.ends_with("vanished"));
+            assert_eq!(said.remove(gone.unwrap()), format!("{less}: test vanished"));
+            assert_eq!(
+                said,
+                [format!("{more}: case changed"), format!("into: {now}")]
+            );
+        }
+    }
+}

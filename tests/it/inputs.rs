@@ -116,6 +116,26 @@ fn a_configuration_that_was_a_link_before_is_looked_up_where_it_led() {
     assert_eq!(loses_a_case_behind_a_link(&repo).code, 1);
 }
 
+/// Git lists the link, so the older revision has a configuration, and nobody knows what it says.
+#[test]
+fn a_configuration_that_was_a_link_to_no_file_is_an_error() {
+    for target in ["ci/rules.toml", "testloss.toml", "ci", "a.sh/rules.toml"] {
+        let repo = Repo::new(&[("ci/other.toml", ""), ("a.sh", "refuses b\n")]);
+        symlink(target, repo.path().join("testloss.toml")).unwrap();
+        repo.commit();
+        repo.remove("testloss.toml");
+        for is_replaced in [false, true] {
+            if is_replaced {
+                repo.write("testloss.toml", "");
+            }
+            let said = run(&repo, &[]);
+            assert_eq!((said.code, said.stdout.as_str()), (2, ""), "{target}");
+            let cause = ":testloss.toml: it is no file and leads to none";
+            assert!(said.stderr.contains(cause), "{}", said.stderr);
+        }
+    }
+}
+
 /// What it says is in no revision.
 #[test]
 fn a_configuration_that_links_to_outside_is_pointed_out() {

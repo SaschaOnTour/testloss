@@ -1,6 +1,6 @@
 # 5. Python is read with Ruff's parser, shell with Brush's
 
-Enforced by: `rustqual.toml` (`python_parser_only_in_its_adapter`), `src/cli/tests/shell/mod.rs` (`parentheses_and_cases_can_stand_sixteen_deep`)
+Enforced by: `rustqual.toml` (`python_parser_only_in_its_adapter`), `src/cli/tests/shell/nesting.rs` (`parentheses_can_stand_sixteen_deep_and_cases_six`)
 
 ## Context
 
@@ -36,7 +36,13 @@ Brush's parser. Bats is turned into shell line by line, as bats does it.
 The oldest Rust is that of these crates, 1.98.
 
 Brush's parser takes twice as long for each further `(` or `case` that is never closed. Forty of
-them would keep the program busy for good, so more than sixteen open at a time are an error.
+them would keep the program busy for good, so more than sixteen open at a time are an error. Of a `case`
+it reads the last branch twice, with all that stands in it, also where the script is right and only has no
+`;;` there. So no more than six of the sixteen may be a `case`. In 12,755 scripts of a Linux system none stood
+deeper than three.
+
+It also takes the `esac )` of a `( case … ;; esac )` for one more pattern, so that the `case` never ends for it.
+It is given `esac; )`, which says the same.
 Python's brackets are limited to a depth of 1,000 as those of Rust are.
 
 A `case` within `$(…)` has to be written with `(a)` for its patterns, which every shell reads as

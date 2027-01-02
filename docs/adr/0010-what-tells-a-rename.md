@@ -24,8 +24,9 @@ What is no rename by that, but holds all assertions, is named beside the loss as
 
 The call of a shell helper has no assertions. It is taken for an edited one if it shares an argument that
 no third call holds, or eight of ten words. That limit is lower, since the edit stays a finding. A new call
-that fits by both goes first, then one by an argument, then one by its words, and each time the most alike
-first. Otherwise two expectations that changed places would each be shown as the other one.
+that fits by an argument goes first, then one by its words. Of all pairs that fit the same way the most alike
+goes first, and not the old call whose name comes first. Otherwise two expectations that changed places would
+each be shown as the other one, and a call could be shown as what became of another one than its own.
 
 ## Consequences
 

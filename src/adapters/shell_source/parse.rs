@@ -7,13 +7,10 @@ use std::ops::Range;
 use brush_parser::ast::Program;
 use brush_parser::{ParseError, Parser, ParserOptions, SourcePosition, Token, tokenize_str};
 
+use super::nesting::{DEEPEST, with_ended_cases};
 use super::substitutions::substitutions;
 use crate::domain::files::File;
 use crate::ports::source_reader::Unreadable;
-
-/// How deep parentheses and `case` may stand in each other. When one of them is never closed, the
-/// parser takes twice as long for each further level, so at 40 of them it would not end.
-const DEEPEST: usize = 16;
 
 const TOO_DEEP: &str = "parentheses or `case` stand too deep in each other";
 
@@ -32,13 +29,10 @@ pub(super) fn text(file: &File) -> Result<&str, Unreadable> {
 
 /// The tree of the script, or where and why it is no shell.
 pub(super) fn program(file: &str, source: &str) -> Result<Program, Unreadable> {
-    // What cannot be split into tokens is refused below, with its place.
-    let tokens = tokenize_str(source).unwrap_or_default();
-    if let Some(place) = too_deep(&tokens) {
-        return Err(at(file, place, TOO_DEEP));
-    }
+    let source = with_ended_cases(source).map_err(|place| at(file, place, TOO_DEEP))?;
     let program =
-        parsed(source).map_err(|error| at(file, place_of(&error, source), &cause_of(&error)))?;
+        parsed(&source).map_err(|error| at(file, place_of(&error, &source), &cause_of(&error)))?;
+    let tokens = tokenize_str(&source).unwrap_or_default();
     match wrong_substitution(&tokens, 0) {
         Some((place, cause)) => Err(at(file, place, &cause)),
         None => Ok(program),
@@ -59,10 +53,11 @@ fn wrong_substitution(tokens: &[Token], depth: usize) -> Option<((usize, usize),
 /// Why these commands are no shell. Two forms are right that the parser cannot read, so it is given
 /// them written in another way, and what was left out of them by itself.
 fn wrong_commands(commands: &str, depth: usize) -> Option<String> {
-    if depth == DEEPEST {
+    let commands = with_ended_cases(commands).ok().filter(|_| depth < DEEPEST);
+    let Some(commands) = commands else {
         return Some(TOO_DEEP.to_owned());
-    }
-    let (plain, processes) = without_processes(commands);
+    };
+    let (plain, processes) = without_processes(&commands);
     let mut processes = processes.iter();
     wrong_as_read(&readable(plain), depth + 1)
         .or_else(|| processes.find_map(|one| wrong_commands(one, depth + 1)))
@@ -154,46 +149,8 @@ impl<'t> Process<'t> {
     }
 }
 
-fn is_operator(token: &Token, wanted: &str) -> bool {
+pub(super) fn is_operator(token: &Token, wanted: &str) -> bool {
     matches!(token, Token::Operator(operator, _) if operator == wanted)
-}
-
-/// What has to be closed again.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Open {
-    Parenthesis,
-    Case,
-}
-
-/// Where more than [`DEEPEST`] of them are open, if anywhere.
-fn too_deep(tokens: &[Token]) -> Option<(usize, usize)> {
-    let mut open = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            _ if is_operator(token, "(") => open.push(Open::Parenthesis),
-            // One behind the pattern of a `case` closes nothing.
-            _ if is_operator(token, ")") => close(&mut open, Open::Parenthesis),
-            Token::Word(word, _) if word == "case" && is_word(tokens.get(index + 2), "in") => {
-                open.push(Open::Case);
-            }
-            Token::Word(word, _) if word == "esac" => close(&mut open, Open::Case),
-            _ => {}
-        }
-        if open.len() > DEEPEST {
-            return Some(line_and_column(&token.location().start));
-        }
-    }
-    None
-}
-
-fn close(open: &mut Vec<Open>, what: Open) {
-    if open.last() == Some(&what) {
-        open.pop();
-    }
-}
-
-fn is_word(token: Option<&Token>, wanted: &str) -> bool {
-    matches!(token, Some(Token::Word(word, _)) if word == wanted)
 }
 
 fn cause_of(error: &ParseError) -> String {
@@ -214,7 +171,7 @@ fn place_of(error: &ParseError, source: &str) -> (usize, usize) {
     }
 }
 
-fn line_and_column(place: &SourcePosition) -> (usize, usize) {
+pub(super) fn line_and_column(place: &SourcePosition) -> (usize, usize) {
     (place.line, place.column)
 }
 

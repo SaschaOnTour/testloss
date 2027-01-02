@@ -16,7 +16,7 @@ pub(super) fn read(git: &Git, blobs: Vec<Blob>) -> Result<Vec<File>, RepositoryE
 }
 
 /// What stands at a place such as `HEAD:a/b`, if it is a file. Links are followed within the commit. If the
-/// path `is_listed` there, git must have it.
+/// path `is_listed` there, it must come to a file, unless it leads out of the commit.
 pub(super) fn at(
     git: &Git,
     place: &str,
@@ -26,12 +26,19 @@ pub(super) fn at(
         &["cat-file", "--batch", "--follow-symlinks"],
         &format!("{place}\n"),
     )?;
-    if is_listed && answer == format!("{place} missing\n").as_bytes() {
-        return Err(RepositoryError(format!("git cannot read {place}: missing")));
-    }
     let id = answer.split(|byte| *byte == b' ').next();
     let id = String::from_utf8_lossy(id.unwrap_or_default());
-    Ok(first(&answer, &id).map(|(content, _)| content.to_owned()))
+    let content = first(&answer, &id).map(|(content, _)| content.to_owned());
+    let leads_out = answer.starts_with(b"symlink ");
+    if content.is_some() || leads_out || !is_listed {
+        return Ok(content);
+    }
+    let cause = if answer == format!("{place} missing\n").as_bytes() {
+        "missing"
+    } else {
+        "it is no file and leads to none"
+    };
+    Err(RepositoryError(format!("git cannot read {place}: {cause}")))
 }
 
 /// Takes the answer apart: for each blob a line with its size, its content and a line break.

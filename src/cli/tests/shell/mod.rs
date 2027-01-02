@@ -2,6 +2,7 @@
 
 mod bats;
 mod changed;
+mod nesting;
 mod substitutions;
 
 use super::support::Repo;
@@ -252,31 +253,6 @@ fn a_file_that_does_not_parse_is_an_error_that_names_it() {
 fn a_case_in_a_substitution_is_read_when_its_patterns_are_closed() {
     let source = "x=$(case y in (a) z ;; esac)\nrun a\n";
     assert_eq!(edited(source, "true\n").len(), 1);
-}
-
-#[test]
-fn parentheses_and_cases_can_stand_sixteen_deep() {
-    let nested = |open: &str, close: &str, depth: usize| {
-        open.repeat(depth) + "run a" + &close.repeat(depth) + "\n"
-    };
-    for (open, close, column) in [
-        ("( ", " )", 33),
-        ("case x in y) ", " ;; esac", 209),
-        ("case x in (y) ", " ;; esac", 221),
-    ] {
-        let beside = nested(open, close, 1).repeat(20) + &"echo case in; echo case x\n".repeat(20);
-        let fine = nested(open, close, 15) + &beside;
-        assert_eq!(edited(&fine, &fine), NONE);
-        assert_eq!(edited(&fine, "true\n").len(), 21);
-        let said = refused("a-tests.sh", nested(open, close, 17));
-        let wanted = format!("a-tests.sh:1:{column}: parentheses or `case` stand too deep");
-        assert!(said.contains(&wanted), "{said}");
-    }
-    let sixteen = nested("( ", " )", 16);
-    assert_eq!(edited(&sixteen, &sixteen), NONE);
-    assert!(refused("a-tests.sh", "( a; ".repeat(17)).contains("too deep"));
-    // Never closed, and still an answer.
-    assert!(refused("a-tests.sh", "( ".repeat(40)).contains("too deep"));
 }
 
 #[test]
