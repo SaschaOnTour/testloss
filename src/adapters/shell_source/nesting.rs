@@ -1,5 +1,7 @@
 //! How deep a script stands in parentheses and `case`, and where the parser would not see that a `case` ends.
 
+use std::ops::Range;
+
 use brush_parser::{Token, tokenize_str};
 
 use super::parse::{is_operator, line_and_column};
@@ -12,89 +14,160 @@ pub(super) const DEEPEST: usize = 16;
 /// stands in it, however long that is. So this is no more than twice as deep as real scripts go.
 const DEEPEST_CASE: usize = 6;
 
-/// The words behind which a command can begin, or an `esac` can stand.
-const BEFORE_A_COMMAND: [&str; 16] = [
-    "!", "{", "}", "]]", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
-    "esac", "in", "time",
+/// The words behind which a command begins as it does before them. `-p` belongs to `time`.
+const BEFORE_A_COMMAND: [&str; 14] = [
+    "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "time", "-p",
 ];
+
+/// The words behind which a name can stand before a command begins.
+const BEFORE_A_NAME: [&str; 3] = ["function", "coproc", "for"];
 
 /// What has to be closed again.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Open {
     Parenthesis,
     Case,
+    /// `x=(…)`, which holds words only.
+    Array,
+    /// `[[ … ]]`, which holds no commands either.
+    Test,
 }
 
-/// The script with a `;` behind each `esac` before a `)`, which says the same. The parser takes `esac )` for
-/// one more pattern, and the `case` for one that never ends. An error is where too many are open.
+/// What can stand next. Only where a command begins `case` and `esac` are more than words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Command,
+    /// A name, or a command.
+    Name,
+    Argument,
+    /// What an `x=` is given.
+    Value,
+    /// The word behind a `case`.
+    Subject,
+    /// The `in` behind that.
+    In,
+    /// The patterns of a branch, or the `esac`. Behind a first branch the `;;` stands that ended the last one.
+    Branch(Option<BranchEnd>),
+    Pattern,
+}
+
+/// Where a `;;` stands, and what says the same before an `esac`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BranchEnd {
+    start: usize,
+    end: usize,
+    without: &'static str,
+}
+
+/// The way through the tokens of a script.
+struct Walk {
+    open: Vec<Open>,
+    place: Place,
+}
+
+/// The script without the last `;;` of a `case` before a `)`, which says the same. The parser takes the `esac )`
+/// behind it for one more pattern, and the `case` for one that never ends. All else stays where it is. An error
+/// is where more than [`DEEPEST`] are open, or more than [`DEEPEST_CASE`] are a `case`.
 pub(super) fn with_ended_cases(source: &str) -> Result<String, (usize, usize)> {
     // What cannot be split into tokens is refused by the parser, with its place.
     let tokens = tokenize_str(source).unwrap_or_default();
-    let (mut script, mut written) = (String::new(), 0);
-    for end in ends_before_a_parenthesis(&tokens)? {
-        script = script + &source[written..end] + ";";
-        written = end;
-    }
-    Ok(script + &source[written..])
-}
-
-/// Behind which bytes a `case` has ended and a `)` follows, or where more than [`DEEPEST`] are open, or more
-/// than [`DEEPEST_CASE`] are a `case`.
-fn ends_before_a_parenthesis(tokens: &[Token]) -> Result<Vec<usize>, (usize, usize)> {
-    let (mut open, mut ends) = (Vec::new(), Vec::new());
+    let mut script = source.to_owned();
+    let mut walk = Walk {
+        open: Vec::new(),
+        place: Place::Command,
+    };
     for (index, token) in tokens.iter().enumerate() {
-        let behind = &tokens[index + 1..];
-        match step(&tokens[..index], token, behind) {
-            Some(Step::Opens(what)) => open.push(what),
-            Some(Step::Closes(what)) => {
-                let closed = open.pop_if(|last| *last == what);
-                let is_before = behind.first().is_some_and(|next| is_operator(next, ")"));
-                if closed == Some(Open::Case) && is_before {
-                    ends.push(token.location().end.byte_offset);
-                }
-            }
-            None => {}
+        let behind = tokens.get(index + 1);
+        if let Place::Branch(Some(BranchEnd {
+            start,
+            end,
+            without,
+        })) = walk.place
+            && is_word(token, "esac")
+            && behind.is_some_and(|behind| is_operator(behind, ")"))
+        {
+            let width = end - start;
+            script.replace_range(start..end, &format!("{without:width$}"));
         }
-        let cases = open.iter().filter(|one| **one == Open::Case).count();
-        if open.len() > DEEPEST || cases > DEEPEST_CASE {
+        walk.pass(token);
+        if walk.is_too_deep() {
             return Err(line_and_column(&token.location().start));
         }
     }
-    Ok(ends)
+    Ok(script)
 }
 
-/// What a token does to what is open. It closes nothing if something else was opened last, as a `)` behind the
-/// pattern of a `case`.
-enum Step {
-    Opens(Open),
-    Closes(Open),
-}
+impl Walk {
+    fn pass(&mut self, token: &Token) {
+        self.place = match (self.open.last(), token) {
+            (Some(Open::Array), _) if is_operator(token, ")") => {
+                self.close(Open::Array, Place::Argument)
+            }
+            (Some(Open::Test), _) if is_word(token, "]]") => self.close(Open::Test, Place::Command),
+            (Some(Open::Array | Open::Test), _) => Place::Argument,
+            (_, Token::Operator(sign, span)) => {
+                self.behind_sign(sign, span.start.byte_offset..span.end.byte_offset)
+            }
+            (_, Token::Word(word, _)) => self.behind_word(word),
+        };
+    }
 
-fn step(before: &[Token], token: &Token, behind: &[Token]) -> Option<Step> {
-    let word = match token {
-        Token::Operator(sign, _) if sign == "(" => return Some(Step::Opens(Open::Parenthesis)),
-        Token::Operator(sign, _) if sign == ")" => return Some(Step::Closes(Open::Parenthesis)),
-        Token::Word(word, _) if before.last().is_none_or(can_end_before_a_command) => word,
-        _ => return None,
-    };
-    match word.as_str() {
-        "case" if has_branches(behind) => Some(Step::Opens(Open::Case)),
-        "esac" => Some(Step::Closes(Open::Case)),
-        _ => None,
+    fn behind_sign(&mut self, sign: &str, range: Range<usize>) -> Place {
+        match (self.place, sign) {
+            (Place::Subject | Place::In | Place::Branch(_), "\n") => self.place,
+            (Place::Branch(_) | Place::Pattern, ")") => Place::Command,
+            (Place::Branch(_) | Place::Pattern, _) => Place::Pattern,
+            (Place::Value, "(") => self.enter(Open::Array, Place::Argument),
+            (_, "(") => self.enter(Open::Parenthesis, Place::Command),
+            (_, ")") => self.close(Open::Parenthesis, Place::Command),
+            (_, ";;" | ";&" | ";;&") if self.open.last() == Some(&Open::Case) => {
+                // Behind an argument an `esac` would be one more.
+                let is_ended = self.place == Place::Command;
+                Place::Branch(Some(BranchEnd {
+                    start: range.start,
+                    end: range.end,
+                    without: if is_ended { "" } else { ";" },
+                }))
+            }
+            (_, ";" | ";;" | "&" | "&&" | "|" | "||" | "|&" | "\n") => Place::Command,
+            // The file of a redirection.
+            _ => Place::Argument,
+        }
+    }
+
+    fn behind_word(&mut self, word: &str) -> Place {
+        match (self.place, word) {
+            (Place::Subject, _) => Place::In,
+            (Place::In, "in") => Place::Branch(None),
+            (Place::Branch(_) | Place::Command, "esac") => self.close(Open::Case, Place::Command),
+            (Place::Branch(_) | Place::Pattern, _) => Place::Pattern,
+            (Place::Command | Place::Name, "case") => self.enter(Open::Case, Place::Subject),
+            (Place::Command, "[[") => self.enter(Open::Test, Place::Argument),
+            (Place::Command, _) if BEFORE_A_NAME.contains(&word) => Place::Name,
+            (Place::Command, _) if BEFORE_A_COMMAND.contains(&word) => Place::Command,
+            (Place::Name, _) => Place::Command,
+            _ if word.ends_with('=') => Place::Value,
+            _ => Place::Argument,
+        }
+    }
+
+    fn enter(&mut self, what: Open, within: Place) -> Place {
+        self.open.push(what);
+        within
+    }
+
+    /// Closes nothing if something else was opened last.
+    fn close(&mut self, what: Open, behind: Place) -> Place {
+        self.open.pop_if(|last| *last == what);
+        behind
+    }
+
+    fn is_too_deep(&self) -> bool {
+        let cases = self.open.iter().filter(|one| **one == Open::Case).count();
+        self.open.len() > DEEPEST || cases > DEEPEST_CASE
     }
 }
 
-/// Whether an `in` follows the word behind a `case`. Else it is the pattern of another one.
-fn has_branches(behind: &[Token]) -> bool {
-    let behind = behind.iter().skip(1);
-    let mut behind = behind.skip_while(|token| is_operator(token, "\n"));
-    matches!(behind.next(), Some(Token::Word(word, _)) if word == "in")
-}
-
-/// Elsewhere `case` and `esac` are words like any other.
-fn can_end_before_a_command(token: &Token) -> bool {
-    match token {
-        Token::Operator(..) => true,
-        Token::Word(word, _) => BEFORE_A_COMMAND.contains(&word.as_str()),
-    }
+fn is_word(token: &Token, wanted: &str) -> bool {
+    matches!(token, Token::Word(word, _) if word == wanted)
 }

@@ -126,7 +126,8 @@ goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -
 A test that has another name but the same body, or that holds every assertion of the old one, is
 listed as renamed and is no finding. If a test that is still there holds the same assertions, such as a
 lone `assert!(result.is_err())`, they do not say enough, and the two bodies must have nine of ten words in
-common. Otherwise the test is reported, and the new one named beside it as `perhaps now`. A test file
+common. Otherwise the test is reported, and the new one named beside it as `perhaps now`, unless that one
+already stands for another old test. A test file
 that is split into several is no finding either.
 What is said of a function that is no test but asserts or has a contract has `(helper)` behind its
 name; in JSON each finding and each rename has a `role`.
@@ -205,8 +206,8 @@ The files are `*.bats`, `*-test.sh`, `*-tests.sh`, `*_test.sh` and `*_tests.sh`.
 read as tests: functions whose name begins with `test_`, `@test` in bats files, and calls of the
 helpers that the configuration names. Such a call is known by its words, so one with another word
 in it is another one. If a new call shares an argument with it that no third call holds, or eight of ten
-words, the old one is reported as changed, and otherwise as vanished. A changed one is a finding too, since
-it can be the expected result that turned around:
+words, the old one is reported as changed, and otherwise as vanished. Each new call stands for one old one at
+most, the one it is most like. A changed one is a finding too, since it can be the expected result that turned around:
 
 ```text
 scripts/hook-tests.sh:412 (in main)

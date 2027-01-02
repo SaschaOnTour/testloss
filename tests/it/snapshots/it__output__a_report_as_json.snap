@@ -3,7 +3,7 @@ source: tests/it/output.rs
 expression: "printed(&repository(), &[\"--base\", \"HEAD\", \"--format\", \"json\"])"
 ---
 {
-  "schema": 1,
+  "schema": 2,
   "base": {
     "revision": "HEAD",
     "commit": "[commit]"

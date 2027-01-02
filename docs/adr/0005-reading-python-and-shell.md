@@ -42,7 +42,7 @@ it reads the last branch twice, with all that stands in it, also where the scrip
 deeper than three.
 
 It also takes the `esac )` of a `( case … ;; esac )` for one more pattern, so that the `case` never ends for it.
-It is given `esac; )`, which says the same.
+It is given the script without the last `;;`, which says the same and leaves all else in its place.
 Python's brackets are limited to a depth of 1,000 as those of Rust are.
 
 A `case` within `$(…)` has to be written with `(a)` for its patterns, which every shell reads as

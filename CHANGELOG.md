@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `case changed` for the call of a shell helper that is there with other words, with both sides. It was
   reported as `test vanished`, in some cases with a hint. In the JSON it is the kind `case_changed`, so
-  whoever counted lost shell cases by `test_vanished` has to count both.
+  whoever counted lost shell cases by `test_vanished` has to count both. Its `schema` is 2 for that reason.
 - A vanished test or helper names the new one that holds all it asserted, as `perhaps now`.
 
 ### Fixed
