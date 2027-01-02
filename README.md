@@ -100,7 +100,8 @@ $ testloss --base "$(git merge-base main HEAD)"
 
 A file that cannot be parsed is an error in either tree. It is never left out in silence. In shell
 that includes two forms that are valid: a `select`, and a `case` within `$(…)` whose patterns are
-written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`.
+written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`. So is a script
+with more than six `case` or sixteen parentheses in each other, since reading it could take for ever.
 
 There is one exception. In quotes such a `case` is read up to its first pattern only, and a mistake behind that
 goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -n` does.
@@ -408,7 +409,7 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 775 of 1015 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 778 of 1019 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
 | [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, of which some 290 do not compile. A test fails for each of the others, but for some 15 that only make it run over its time. |
@@ -424,7 +425,7 @@ machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, 604 of 840, 674 of 909, and now 775 of 1015. Up to the
+share that only ever rises: 206 of 334, 425 of 606, 604 of 840, 674 of 909, and now 778 of 1019. Up to the
 third of these a fault also counted that only made a test run over its time. Without those it was 644 of 895
 just before the fourth.
 
