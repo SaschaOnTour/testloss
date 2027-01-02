@@ -77,3 +77,76 @@ fn a_configuration_outside_the_repository_is_pointed_out() {
     let notice = format!("note: {file} stands outside the repository");
     assert!(said.contains(&notice), "{said}");
 }
+
+const NAMES: &str = "shell.helpers.\"a.sh\" = [\"refuses\"]\n";
+
+/// Loses its only case, while a link to `ci/rules.toml`, which names no helper, is the configuration.
+fn loses_a_case_behind_a_link(repo: &Repo) -> Run {
+    for file in ["testloss.toml", "a.sh"] {
+        repo.remove(file);
+    }
+    repo.write("ci/rules.toml", "");
+    symlink("ci/rules.toml", repo.path().join("testloss.toml")).unwrap();
+    run(repo, &[])
+}
+
+#[test]
+fn a_link_in_the_place_of_the_configuration_does_not_hide_the_older_one() {
+    let with = |settings| Repo::new(&[("testloss.toml", settings), ("a.sh", "refuses b\n")]);
+    let said = loses_a_case_behind_a_link(&with(NAMES));
+    assert_eq!(said.code, 1, "{}", said.stderr);
+    let changed = "note: testloss.toml is not the one of the older revision\n";
+    assert!(said.stdout.contains(changed), "{}", said.stdout);
+    let said = loses_a_case_behind_a_link(&with("exclude = ["));
+    assert_eq!(said.code, 2);
+    assert!(
+        said.stderr.contains("testloss.toml in HEAD"),
+        "{}",
+        said.stderr
+    );
+}
+
+#[test]
+fn a_configuration_that_was_a_link_before_is_looked_up_where_it_led() {
+    let repo = Repo::new(&[("ci/rules.toml", NAMES), ("a.sh", "refuses b\n")]);
+    symlink("ci/rules.toml", repo.path().join("testloss.toml")).unwrap();
+    repo.commit();
+    let said = run(&repo, &[]).stdout;
+    assert!(!said.contains("note: "), "{said}");
+    assert_eq!(loses_a_case_behind_a_link(&repo).code, 1);
+}
+
+/// Git lists the link, so the older revision has a configuration, and nobody knows what it says.
+#[test]
+fn a_configuration_that_was_a_link_to_no_file_is_an_error() {
+    for target in ["ci/rules.toml", "testloss.toml", "ci", "a.sh/rules.toml"] {
+        let repo = Repo::new(&[("ci/other.toml", ""), ("a.sh", "refuses b\n")]);
+        symlink(target, repo.path().join("testloss.toml")).unwrap();
+        repo.commit();
+        repo.remove("testloss.toml");
+        for is_replaced in [false, true] {
+            if is_replaced {
+                repo.write("testloss.toml", "");
+            }
+            let said = run(&repo, &[]);
+            assert_eq!((said.code, said.stdout.as_str()), (2, ""), "{target}");
+            let cause = ":testloss.toml: it is no file and leads to none";
+            assert!(said.stderr.contains(cause), "{}", said.stderr);
+        }
+    }
+}
+
+/// What it says is in no revision.
+#[test]
+fn a_configuration_that_links_to_outside_is_pointed_out() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("other.toml");
+    fs::write(&file, "").unwrap();
+    let repo = Repo::new(&[("a.rs", TEST)]);
+    symlink(file, repo.path().join("testloss.toml")).unwrap();
+    repo.commit();
+    let said = run(&repo, &[]);
+    assert_eq!(said.code, 0, "{}", said.stderr);
+    let notice = "older revision, which has none, so it was used for both";
+    assert!(said.stdout.contains(notice), "{}", said.stdout);
+}

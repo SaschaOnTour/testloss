@@ -31,3 +31,8 @@ too much and not too little, and only the tests know better. A contract that rep
 would raise the number and find nothing.
 
 The contracts stay in the released program. There they stop a run rather than let it report wrong.
+
+A search that uses an index can miss something, and only the plain way, each against each, shows it.
+That is too slow for the released program, so such a condition is a `#[test_ensures]`, and what it
+asks is said in `src/domain/tests/plain.rs` without the index. It is no contract that repeats its
+function, since it is written another way, and the table of `docs/invariants.md` marks it.

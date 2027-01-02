@@ -8,7 +8,7 @@ fail without it; `scripts/check_docs.py` sees to both.
 
 | ID | Rule | Source |
 |---|---|---|
-| INV-1 | Every check of the older revision is still there, renamed or vanished, and is counted once. | build order: a vanished test is reported; addition 1: the unit of comparison |
+| INV-1 | Every check of the older revision is still there, renamed, changed or vanished, and is counted once. | build order: a vanished test is reported; addition 1: the unit of comparison |
 | INV-2 | A loss is never made up for by something new, except by a rename as INV-11 has it. | build order, table: "test deleted, unrelated test added" |
 | INV-3 | The order of files and functions decides nothing. | build order: moved or split is no loss |
 | INV-4 | Formatting and comments decide nothing. | build order: moved unchanged is no loss |
@@ -16,9 +16,9 @@ fail without it; `scripts/check_docs.py` sees to both.
 | INV-6 | Exit code 0 means a finished comparison without findings, 1 one with findings, 2 everything else. | build order: exit codes |
 | INV-7 | Text in strings and comments is never read as code. | build order, table: strings, raw strings, comments |
 | INV-8 | A file, revision or configuration that cannot be read ends the run with its name and the cause. | build order: never a silent pass |
-| INV-9 | The report says what was compared, what the configuration names in vain, and when the change touched the configuration itself. | addition 1, point 4, and addition 2, point 3: "nothing lost" can be told from "nothing read" |
+| INV-9 | The report says what was compared, what the configuration names in vain, and when the change touched the configuration itself. What only the older configuration names is compared all the same, and so is what only the new one excludes. Each tree is read in the languages its own configuration gives its files. | addition 1, point 4, and addition 2, point 3: "nothing lost" can be told from "nothing read" |
 | INV-10 | The only program started is `git`, nothing is written, and no network is used. | build order: runtime |
-| INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. | build order: "all its assertions stand in one new test" |
+| INV-11 | A rename names a new check that holds every assertion of the old one, and no assertion of a new check stands for two old ones. If others that are still there hold the same, it has nearly the body of the old one too. | build order: "all its assertions stand in one new test"; ADR 10 |
 | INV-12 | A finding with counts counts less after than before. | build order: "fewer"; addition 2 |
 | INV-13 | A test that still stands there but no longer runs is a loss, and so is an assertion that is no longer reached. Of several ways to a test the best one counts. | build order: "newly ignored tests"; owner's word of 2026-12-31 |
 | INV-14 | A condition of a contract that is gone, or no longer checked wherever it was, is a loss, and so is a duty that callers did not have in some build. Only the builds count in which the function is there before and after. | owner's word of 2027-01-01 |
@@ -27,7 +27,8 @@ fail without it; `scripts/check_docs.py` sees to both.
 
 The rules that one function can keep stand there as `#[requires]` and `#[ensures]`. They are
 checked in every build, the released one included: a broken one ends the run with exit code 2
-(INV-6). Tests, fuzzing and the proofs with Kani run against these same contracts. ADR 3 says which
+(INV-6). What is marked "in tests" is a `#[test_ensures]`: it holds everything against everything,
+which would take too long in a large repository (ADR 8). Tests, fuzzing and the proofs with Kani run against these same contracts. ADR 3 says which
 crate checks them and why, ADR 8 how the gate sees to it that they are there and say something.
 
 | Function | Requires | Ensures | Rule |
@@ -51,13 +52,19 @@ crate checks them and why, ADR 8 how the gate sees to it that they are there and
 | `course::stretch` | | what holds around it holds again behind it | INV-13 |
 | `course::alone` | | what ran before it is as it was | INV-13 |
 | `course::next` | | nothing behind an end changes how the code ended; what holds around it holds again | INV-13 |
-| `compare::compare` | | equal trees give no finding and no rename; of each name as many checks are reported as gone as there are fewer functions | INV-1, INV-5 |
-| `compare::fates` | | each old check has one fate; none is called gone that stands in a free new one under another name | INV-1 |
-| `compare::in_order` | | nobody is dropped; sorted by what they are, and by the line only where that is the same | INV-3 |
+| `compare::compare` | | equal trees give no finding and no rename; of each name as many checks are reported as gone as there are fewer functions; a changed case names what it became | INV-1, INV-5 |
+| `fates::fates` | | each old check has one fate; none is called gone that stands in a free new one under another name | INV-1 |
+| `fates::in_order` | | nobody is dropped; sorted by what they are, and by the line only where that is the same | INV-3 |
+| `fates::free` | | only checks, and no more than are new; in tests: all that stand for no old one, and no others | INV-2 |
 | `pairing::pair` | | nobody is dropped or doubled; somebody is left over on one side at most; as many as can be are paired with their own body | INV-1 |
 | `pairing::related` | | nobody is dropped or doubled; each two have the same body or share an assertion, and no two that are left do | INV-1 |
-| `renames::find` | | renamed and gone make up the vanished; the new one holds each assertion of the old one, and as often as all it stands for do together; none that is called gone has its body or all its assertions in a new one that no rename names | INV-1, INV-11 |
-| `Successors::of` | | the call that is named is not the vanished one itself | INV-2 |
+| `renames::find` | | renamed and gone make up the vanished; the new one holds each assertion of the old one, and as often as all it stands for do together; none that is called gone has its body or all its assertions in a new one that no rename names, unless others hold them too and the body is another | INV-1, INV-11 |
+| `Known::hold_all_of` | | in tests: whether one of them asserts all that this one does, if that is anything | INV-11 |
+| `renames::perhaps` | | the one that is named holds all the vanished one asserted; in tests: none is named only if there is none | INV-11 |
+| `successors::successors` | | an answer for each; what is named is a call of another name, and none is named twice; in tests: only what shares an argument of its own or is enough alike is named, and whoever gets none left none such free | INV-1, INV-2 |
+| `likeness::likeness` | | a hundred if they are the same and only then, and nothing if they share no word | INV-11 |
+| `Lexicon::of` | a likeness that says something | that one is asked for, and each piece has a size; in tests: each word stands where it is, as often as it is there | INV-11 |
+| `Lexicon::alike` | | in tests: all that are so much alike and no others, the most alike first | INV-11 |
 | `tables::fewer` | | the count falls; fewer `#[case]` of a test are named | INV-12 |
 | `losses::of_pair` | | an unchanged function has lost nothing; counts fall; each way in which it became weaker is named | INV-5, INV-12 |
 | `Condition::truth` | | it has a value only if the build in which every name is set and the one in which none is agree with it | INV-13 |
@@ -149,7 +156,9 @@ results.
 | `pairing::is_related` | Asked by a contract. |
 | `pairing::said` | Hands out what stands in a function, which a contract could only repeat. |
 | `pairing::texts` | One expression, which a contract could only repeat. |
-| `Successors::among` | Only collects what `Successors::of` looks up, which has one. |
+| `fates::by_name` | Only sorts by name what `compare::compare` is given, which has one. |
+| `Known::of` | Only collects what `renames::find` looks up, which has one. |
+| `likeness::words` | One expression, which a contract could only repeat. |
 | `Ways::holds` | Asked by a contract. |
 | `Ways::fails` | Asked by a contract. |
 | `Ways::breaks` | Asked by a contract. |

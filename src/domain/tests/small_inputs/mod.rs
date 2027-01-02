@@ -2,6 +2,7 @@
 //! themselves: a broken contract ends them, and its text says which one it was. Where Kani cannot
 //! follow, over maps and strings, this is what comes closest to a proof.
 
+mod alike;
 mod code;
 mod files;
 mod search;

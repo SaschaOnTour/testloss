@@ -26,7 +26,7 @@ GOOD = ("caught", "timeout")
 # How many of a hundred mutants of the domain the contracts alone have to notice, without those that only ran
 # over their time. It only ever rises:
 # to lower it is to make the contracts weaker, and needs the owner's word.
-BY_CONTRACTS = 74.1
+BY_CONTRACTS = 76.3
 ENDS_WITH_A_RESULT = (0, 2)
 ARGUMENTS = [
     "turtles", "run", "--config", ".cargo/turtles.toml", "--timeout-as-caught",

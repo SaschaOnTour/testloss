@@ -31,16 +31,21 @@ impl Patterns {
 
     /// The patterns that match none of the paths.
     pub(super) fn unused(&self, paths: &[String]) -> impl Iterator<Item = String> {
-        let mut is_used = vec![false; self.list.len()];
-        for path in paths {
-            for index in self.set.matches(path) {
-                is_used[index] = true;
-            }
+        let counted = self.counted(paths.iter().map(String::as_str));
+        let unused = counted.filter(|(_, files)| *files == 0);
+        unused.map(|(pattern, _)| pattern.clone())
+    }
+
+    /// Each pattern and how many of the paths it matches.
+    pub(super) fn counted<'p>(
+        &self,
+        paths: impl Iterator<Item = &'p str>,
+    ) -> impl Iterator<Item = (&String, usize)> {
+        let mut files = vec![0; self.list.len()];
+        for index in paths.flat_map(|path| self.set.matches(path)) {
+            files[index] += 1;
         }
-        let patterns = self.list.iter().zip(is_used);
-        patterns
-            .filter(|(_, is_used)| !is_used)
-            .map(|(pattern, _)| pattern.clone())
+        self.list.iter().zip(files)
     }
 }
 

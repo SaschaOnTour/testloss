@@ -58,4 +58,4 @@ src/lib.rs:33
 renamed, no finding:
   old_name → new_name (src/lib.rs:6)
 
-test vanished: 2, asserting helper vanished: 1, test attribute lost: 1, test ignored: 1, should_panic lost: 1, fewer assertions: 1, weaker assertions: 1, weaker contract: 1, fewer cases: 1, snapshot deleted: 1, snapshot changed: 1, test data deleted: 1, test data lost lines: 1 | renamed, no finding: 1
+test vanished: 2, case changed: 0, asserting helper vanished: 1, test attribute lost: 1, test ignored: 1, should_panic lost: 1, fewer assertions: 1, weaker assertions: 1, weaker contract: 1, fewer cases: 1, snapshot deleted: 1, snapshot changed: 1, test data deleted: 1, test data lost lines: 1 | renamed, no finding: 1

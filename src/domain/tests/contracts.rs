@@ -15,7 +15,7 @@ use crate::domain::language::Language;
 use crate::domain::losses::{Helpers, names_what_became_weaker, of_pair};
 use crate::domain::multiset::Multiset;
 use crate::domain::pairing::Pair;
-use crate::domain::renames::nobody_is_overlooked;
+use crate::domain::renames::{Known, nobody_is_overlooked};
 
 #[test]
 fn only_a_whole_header_is_cut_off_a_snapshot() {
@@ -210,6 +210,7 @@ fn whoever_stands_in_a_free_new_function_was_overlooked() {
         ..test("a", "a", 1, assertions)
     };
     let old = with("old", &["x", "y"]);
+    let known = Known::of(&[]);
     for (new, expected) in [
         (with("new", &["x", "y", "z"]), false),
         (with("new", &["x"]), true),
@@ -217,7 +218,7 @@ fn whoever_stands_in_a_free_new_function_was_overlooked() {
         (with("old", &[]), true),
     ] {
         assert_eq!(
-            nobody_is_overlooked(&[&old], &[], &[&new]),
+            nobody_is_overlooked(&[&old], &[], &[&new], &known),
             expected,
             "{new:?}"
         );
@@ -225,15 +226,24 @@ fn whoever_stands_in_a_free_new_function_was_overlooked() {
             before: &old,
             after: &new,
         };
-        assert!(nobody_is_overlooked(&[&old], &[pair], &[&new]), "{new:?}");
+        assert!(
+            nobody_is_overlooked(&[&old], &[pair], &[&new], &known),
+            "{new:?}"
+        );
     }
+    // Another one that is still there holds the same, so only its body tells it.
+    let known = Known::of(&[&old]);
+    let other_body = with("new", &["x", "y"]);
+    assert!(nobody_is_overlooked(&[&old], &[], &[&other_body], &known));
+    assert!(!nobody_is_overlooked(&[&old], &[], &[&old], &known));
     let without = with("old", &[]);
-    assert!(!nobody_is_overlooked(&[&without], &[], &[&without]));
+    assert!(!nobody_is_overlooked(&[&without], &[], &[&without], &known));
     assert!(nobody_is_overlooked(
         &[&without],
         &[],
-        &[&with("new", &["x"])]
+        &[&with("new", &["x"])],
+        &known
     ));
     let empty = with("", &[]);
-    assert!(nobody_is_overlooked(&[&empty], &[], &[&empty]));
+    assert!(nobody_is_overlooked(&[&empty], &[], &[&empty], &known));
 }

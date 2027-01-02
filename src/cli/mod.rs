@@ -13,7 +13,7 @@ use crate::adapters::git::GitRepository;
 use crate::adapters::python_source::PythonReader;
 use crate::adapters::report::{json, text};
 use crate::adapters::rust_source::{RustReader, Vocabulary};
-use crate::adapters::settings::{Settings, SettingsError};
+use crate::adapters::settings::{Both, Settings, SettingsError};
 use crate::adapters::shell_source::ShellReader;
 use crate::adapters::side_by_side::SideBySide;
 use crate::app::check::{Check, CheckError};
@@ -121,18 +121,28 @@ fn compared(
     in_use: &InUse,
     revision: &str,
 ) -> Result<Report, Failure> {
+    let path = in_use.path.as_deref();
+    let configured_before = path.map(|path| repository.file(revision, path));
+    let configured_before = configured_before.transpose()?.flatten();
+    let older = path.zip(configured_before.as_deref());
+    let older = older.map(|(path, content)| Settings::of_revision(revision, path, content));
+    let older = older.transpose()?;
+    let settings = Both {
+        now: settings,
+        before: older.as_ref().unwrap_or(settings),
+    };
     let rust = RustReader {
         vocabulary: Vocabulary {
-            test_attributes: settings.test_attributes.clone(),
-            assertions: settings.assertions.clone(),
+            test_attributes: settings.test_attributes(),
+            assertions: settings.assertions(),
         },
     };
     let python = PythonReader {
-        assertions: settings.assertions.clone(),
+        assertions: settings.assertions(),
     };
     let shell = ShellReader {
-        assertions: settings.assertions.clone(),
-        names: settings,
+        assertions: settings.assertions(),
+        names: &settings,
     };
     let check = Check {
         repository,
@@ -143,8 +153,9 @@ fn compared(
             (Language::Shell, &shell),
         ],
         run_rules: &[(Language::Rust, &rust), (Language::Python, &python)],
-        rules: settings,
+        rules: &settings,
         in_use,
+        configured_before: configured_before.as_deref(),
     };
     Ok(check.run(revision)?)
 }

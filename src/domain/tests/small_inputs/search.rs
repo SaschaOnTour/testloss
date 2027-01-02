@@ -8,7 +8,7 @@ use crate::domain::function::Function;
 use crate::domain::joins::{Claims, extended};
 use crate::domain::matching::matched;
 use crate::domain::multiset::Multiset;
-use crate::domain::renames::find;
+use crate::domain::renames::{Known, find};
 
 #[test]
 fn every_two_small_multisets_keep_their_contracts() {
@@ -80,7 +80,7 @@ fn every_few_vanished_functions_keep_the_contracts_of_the_renames() {
     let states = in_each_way(&states, &["", "z"], |f, more| f.body.push_str(more));
     let seen = each_two(&lists(&states, 2), |vanished: &Vec<Function>, new| {
         let [vanished, new] = [vanished, new].map(|all| all.iter().collect::<Vec<_>>());
-        black_box(find(&vanished, &new));
+        black_box(find(&vanished, &new, &Known::of(&vanished)));
     });
     assert_eq!(seen, 157 * 157);
 }

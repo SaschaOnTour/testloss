@@ -14,6 +14,8 @@ use super::language::Language;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
     TestVanished,
+    /// The call of a helper that stands there with other words.
+    CaseChanged,
     /// A function that asserts and is no test.
     HelperVanished,
     TestAttributeLost,
@@ -32,8 +34,9 @@ pub(crate) enum Kind {
 
 impl Kind {
     /// Every kind, so that a report can say of each how often it was found.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::TestVanished,
+        Self::CaseChanged,
         Self::HelperVanished,
         Self::TestAttributeLost,
         Self::TestIgnored,
@@ -151,7 +154,8 @@ pub(crate) struct Finding {
     pub(crate) count: Option<Count>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) new_helpers: Vec<NewHelper>,
-    /// A new call of a helper that this one may have become. That is a guess, so the finding stays.
+    /// What a changed case became, or a new test that holds all a vanished one asserted. That is a guess, so
+    /// the finding stays.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) perhaps_now: Option<Named>,
     /// What of its contract is gone and what is new in it.

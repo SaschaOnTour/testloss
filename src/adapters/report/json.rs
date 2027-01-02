@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::domain::finding::Report;
 
 /// Raised with every change a reader of the older form would misread.
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 
 #[derive(Serialize)]
 struct Document<'a> {

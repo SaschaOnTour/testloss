@@ -7,6 +7,7 @@ mod bats;
 mod calls;
 mod commands;
 mod flow;
+mod nesting;
 mod own_parts;
 mod parse;
 mod parts;

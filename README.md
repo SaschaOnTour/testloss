@@ -39,7 +39,7 @@ src/app/tests/pipeline/coupling.rs:93
 src/app/tests/projection_secondary.rs:50 (in 3a2e8271)
   project_coupling_threshold_filter_is_warning: test vanished
 
-test vanished: 1, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 1, weaker assertions: 0, weaker contract: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0
+test vanished: 1, case changed: 0, asserting helper vanished: 0, test attribute lost: 0, test ignored: 0, should_panic lost: 0, fewer assertions: 1, weaker assertions: 0, weaker contract: 0, fewer cases: 0, snapshot deleted: 0, snapshot changed: 0, test data deleted: 0, test data lost lines: 0 | renamed, no finding: 0
 ```
 
 A finding is a question and no verdict: the first test above moved its assertion into a helper, the
@@ -100,7 +100,8 @@ $ testloss --base "$(git merge-base main HEAD)"
 
 A file that cannot be parsed is an error in either tree. It is never left out in silence. In shell
 that includes two forms that are valid: a `select`, and a `case` within `$(…)` whose patterns are
-written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`.
+written as `a)` and not as `(a)`. A mistake within `$(…)` is an error too, as it is for `bash -n`. So is a script
+with more than six `case` or sixteen parentheses in each other, since reading it could take for ever.
 
 There is one exception. In quotes such a `case` is read up to its first pattern only, and a mistake behind that
 goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -n` does.
@@ -110,6 +111,7 @@ goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -
 | Finding | When |
 |---|---|
 | test vanished | fewer tests of a name than before, wherever they stand |
+| case changed | shell: a call of a helper that is there with other words, see [below](#shell) |
 | asserting helper vanished | the same for a function that asserts and is no test |
 | test attribute lost | the function is there, but no longer runs as a test |
 | test ignored | it is still there but no longer runs, or not always: newly `#[ignore]`, `skip`, `xfail`, or one of the ways below |
@@ -122,7 +124,11 @@ goes unseen, so exit code 0 does not prove that a shell script is valid. `bash -
 | test data deleted, lost lines | the files that the configuration names, in UTF-8, or in UTF-16 with its mark at the beginning; of any other file with zero bytes only that it is gone |
 
 A test that has another name but the same body, or that holds every assertion of the old one, is
-listed as renamed and is no finding. A test file that is split into several is no finding either.
+listed as renamed and is no finding. If a test that is still there holds the same assertions, such as a
+lone `assert!(result.is_err())`, they do not say enough, and the two bodies must have nine of ten words in
+common. Otherwise the test is reported, and the new one named beside it as `perhaps now`, unless that one
+already stands for another old test. A test file
+that is split into several is no finding either.
 What is said of a function that is no test but asserts or has a contract has `(helper)` behind its
 name; in JSON each finding and each rename has a `role`.
 
@@ -199,13 +205,15 @@ means what the file last said of it above that place and in that scope, so a fun
 The files are `*.bats`, `*-test.sh`, `*-tests.sh`, `*_test.sh` and `*_tests.sh`. Three forms are
 read as tests: functions whose name begins with `test_`, `@test` in bats files, and calls of the
 helpers that the configuration names. Such a call is known by its words, so one with another word
-in it is reported as vanished. If a new call shares an argument with it that no other call holds,
-the report names it:
+in it is another one. If a new call shares an argument with it that no third call holds, or eight of ten
+words, the old one is reported as changed, and otherwise as vanished. Each new call stands for one old one at
+most: first for one it shares such an argument with, then for the one whose words are most like its own. A
+changed one is a finding too, since it can be the expected result that turned around:
 
 ```text
 scripts/hook-tests.sh:412 (in main)
-  expect pass "a file outside the project": test vanished
-  perhaps changed into: expect block "a file outside the project" (scripts/hook-tests.sh:415)
+  expect pass "a file outside the project": case changed
+  into: expect block "a file outside the project" (scripts/hook-tests.sh:415)
 ```
 
 What stands behind an `exit` or `exec` outside any function does not run, nor what stands behind a
@@ -248,8 +256,23 @@ files = ["ci/checks/*"]
 
 Patterns are written as in `.gitignore`: `*` stays within a folder, `**` does not, and a pattern
 without a slash fits in every folder. A pattern that matches no file, and a helper that is called
-nowhere, are pointed out in the report, since they may be misspelled. So is a change of the
-configuration itself.
+nowhere, are pointed out in the report, since they may be misspelled.
+
+A change of the configuration does not hide what the same change lost. If the file stood in the older
+revision, its names and patterns count as well, and the report says so for each that is gone from it.
+A file that it newly excludes is compared once more, unless the change brought the file itself. One that it
+gives another language is read in each tree in the language it had there. If the
+older revision has no such file, the one there is counts for both. If the older one is broken, or a link
+that leads to no file, the run ends with exit code 2.
+
+A change that repairs such a configuration would stay red until it is merged, since the older revision is
+still broken. Until then, name the repaired one under a path that the older revision does not have. It counts
+for both trees, and the report says so:
+
+```bash
+cp testloss.toml testloss-repaired.toml
+testloss --base origin/main --config testloss-repaired.toml
+```
 
 ## What it does not find
 
@@ -317,9 +340,9 @@ the test runners before and after. What is known to be missing:
 - **Shell cases of a helper nobody configured,** and calls within `$(…)`.
 - **Doc tests.**
 
-A rename is recognised by the assertions. Where a vanished test held only a common one, such as
-`assert!(result.is_ok())`, an unrelated new test can hold it too and is then listed as the renamed
-one. The list of the renames is short, and worth a look for that reason.
+A rename is recognised by the assertions. An unrelated new test that holds the same ones is listed as the
+renamed one if no test that is still there holds them as well. The list of the renames is short, and worth a
+look for that reason.
 
 ## What it may report though nothing is lost
 
@@ -388,7 +411,7 @@ of 2027-01-01.
 
 | Tool | Question | Why it is here | Result |
 |---|---|---|---|
-| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 674 of 909 faults built in on purpose. |
+| Contracts, with [`contracts`](https://crates.io/crates/contracts) | Does each function keep what it promises? | They stop a wrong result where it arises, also in the released program: it ends with exit code 2 and not with a wrong report. | More than 150 `#[requires]` and `#[ensures]`. They alone notice 778 of 1019 faults built in on purpose. |
 | Small inputs | Do the contracts hold for every input up to a size? | Comes closest to a proof where Kani cannot follow, over maps and strings. | They hold. |
 | [Kani](https://github.com/model-checking/kani) | Is it proven? | It follows every input up to a length at once instead of trying some. | Two functions over bytes are proven: the one that splits snapshots and the one that reads git's answers. Over maps and strings it came to no end. |
 | [turtles](https://crates.io/crates/turtles-cli), with [a patch](scripts/turtles.patch) | Would a test notice if the code were wrong? | It changes the program in thousands of places and expects a red test each time. Coverage only says that a line ran. | More than 3,500 changes, of which some 290 do not compile. A test fails for each of the others, but for some 15 that only make it run over its time. |
@@ -404,8 +427,9 @@ machine the same versions of all that the gate runs.
 
 **The contracts are measured, or they would be decoration.** At first they noticed 22 of 53 faults, and most
 of what they let pass was the worst kind: a loss that is found and not reported. Since then the gate asks for a
-share that only ever rises: 206 of 334, 425 of 606, 604 of 840, and now 674 of 909. Until the last
-count a fault also counted that only made a test run over its time. By the same measure it was 644 of 895 before.
+share that only ever rises: 206 of 334, 425 of 606, 604 of 840, 674 of 909, and now 778 of 1019. Up to the
+third of these a fault also counted that only made a test run over its time. Without those it was 644 of 895
+just before the fourth.
 
 **What all of this did not find.** With everything green, outside reviews still found wrong results. The
 second one made 50 inputs aimed at suspected weak spots, and 31 of them came out otherwise than it expected.

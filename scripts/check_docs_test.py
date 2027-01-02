@@ -25,6 +25,9 @@ class Contracts(unittest.TestCase):
     def test_table_and_code_agree(self):
         self.assertEqual(check_docs.contract_faults(TABLE, {"a": CODE}), [])
 
+    def test_one_that_only_tests_check_is_a_contract_too(self):
+        self.assertEqual(check_docs.contract_faults(TABLE, {"a": CODE.replace("#[ensures", "#[test_ensures")}), [])
+
     def test_a_function_goes_by_its_type_or_else_by_its_module(self):
         found = check_docs.functions({"set": METHODS})
         self.assertEqual(found, {"Set::from": (False, False), "Set::of": (True, True), "Set::len": (True, False),

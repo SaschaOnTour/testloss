@@ -5,7 +5,7 @@ use super::{assertion, test};
 use crate::domain::function::{Function, Ignored};
 use crate::domain::multiset::Multiset;
 use crate::domain::pairing::Pair;
-use crate::domain::renames::{find, none_is_claimed_twice};
+use crate::domain::renames::{Known, find, none_is_claimed_twice};
 
 /// Functions that assert these things, each with a body of its own.
 fn asserting(name: &str, all: &[&[&str]]) -> Vec<Function> {
@@ -35,7 +35,7 @@ fn most(old: &[&[&str]], new: &[Multiset<&str>]) -> usize {
 fn renames(old: &[&[&str]], new: &[&[&str]]) -> usize {
     let (before, after) = (asserting("old", old), asserting("new", new));
     let (before, after): (Vec<_>, Vec<_>) = (before.iter().collect(), after.iter().collect());
-    find(&before, &after).pairs.len()
+    find(&before, &after, &Known::of(&[])).pairs.len()
 }
 
 fn held_against_every_way(olds: &[Vec<&[&str]>], news: &[Vec<&[&str]>]) {
@@ -105,7 +105,7 @@ fn two_that_need_the_same_assertion_cannot_have_one_new_function() {
 /// The renames, each as the lines of its two functions.
 fn found(before: &[Function], after: &[Function]) -> Vec<(usize, usize)> {
     let (before, after): (Vec<_>, Vec<_>) = (before.iter().collect(), after.iter().collect());
-    let pairs = find(&before, &after).pairs.into_iter();
+    let pairs = find(&before, &after, &Known::of(&[])).pairs.into_iter();
     let lines = pairs.map(|pair| (pair.before.place.line, pair.after.place.line));
     lines.collect()
 }

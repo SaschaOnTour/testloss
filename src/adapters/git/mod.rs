@@ -10,11 +10,12 @@ mod proofs;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use command::Git;
 
-use crate::ports::repository::{Repository, RepositoryError, Trees};
+use crate::ports::repository::{Repository, RepositoryError, Trees, Wanted};
 
 /// A repository on disk.
 #[derive(Debug)]
@@ -63,15 +64,24 @@ impl GitRepository {
 }
 
 impl Repository for GitRepository {
+    fn file(&self, revision: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError> {
+        let commit = self.commit(revision)?;
+        let paths = listing::all_paths(&self.list_before(&commit)?, b"");
+        let is_listed = paths.iter().any(|one| one == path);
+        blobs::at(&self.git, &format!("{commit}:{path}"), is_listed)
+    }
+
     fn trees(
         &self,
         revision: &str,
-        wanted: &dyn Fn(&str) -> bool,
+        wanted: &dyn Fn(&str) -> Wanted,
     ) -> Result<Trees, RepositoryError> {
         let commit = self.commit(revision)?;
         let (before, after) = (self.list_before(&commit)?, self.list_after()?);
-        let blobs = listing::blobs(&before, wanted)?;
-        let paths = listing::working_paths(&after, wanted)?;
+        let blobs = listing::blobs(&before, &|path| wanted(path) != Wanted::Never)?;
+        let old: BTreeSet<_> = blobs.iter().map(|blob| blob.path.as_str()).collect();
+        let is_read = |path: &str| wanted(path).in_the_working_tree(old.contains(path));
+        let paths = listing::working_paths(&after, &is_read)?;
         Ok(Trees {
             before: blobs::read(&self.git, blobs)?,
             after: working_tree::read(&self.root, &paths)?,

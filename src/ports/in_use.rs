@@ -5,7 +5,7 @@
 pub(crate) struct InUse {
     /// The file as it is called in the report.
     pub(crate) file: String,
-    /// Where it stands in the repository, unless it stands elsewhere or is only a link.
+    /// Where it stands in the repository, unless it stands elsewhere.
     pub(crate) path: Option<String>,
     /// What stood in it, or nothing where the project has none.
     pub(crate) content: Option<Vec<u8>>,

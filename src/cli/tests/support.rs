@@ -11,7 +11,7 @@ use crate::cli::{Failure, Format, compared, render};
 use crate::domain::files::File;
 use crate::domain::finding::Report;
 use crate::ports::in_use::InUse;
-use crate::ports::repository::{Repository, RepositoryError, Trees};
+use crate::ports::repository::{Repository, RepositoryError, Trees, Wanted};
 
 /// The same for every run of a test: each of them has a stack that the memory of a test is not made for
 /// many times over.
@@ -120,10 +120,14 @@ impl Repo {
 }
 
 impl Repository for Repo {
-    fn trees(&self, _: &str, wanted: &dyn Fn(&str) -> bool) -> Result<Trees, RepositoryError> {
+    fn file(&self, _: &str, path: &str) -> Result<Option<Vec<u8>>, RepositoryError> {
+        Ok(self.before.get(path).cloned())
+    }
+
+    fn trees(&self, _: &str, wanted: &dyn Fn(&str) -> Wanted) -> Result<Trees, RepositoryError> {
         let paths: BTreeSet<_> = self.before.keys().chain(self.after.keys()).collect();
-        let files = |tree: &Tree| {
-            let files = tree.iter().filter(|(path, _)| wanted(path));
+        let files = |tree: &Tree, is_read: &dyn Fn(&str) -> bool| {
+            let files = tree.iter().filter(|(path, _)| is_read(path));
             let files = files.map(|(path, content)| File {
                 path: path.clone(),
                 content: content.clone(),
@@ -133,8 +137,10 @@ impl Repository for Repo {
         Ok(Trees {
             commit: "0".repeat(40),
             paths: paths.into_iter().cloned().collect(),
-            before: files(&self.before),
-            after: files(&self.after),
+            before: files(&self.before, &|path| wanted(path) != Wanted::Never),
+            after: files(&self.after, &|path| {
+                wanted(path).in_the_working_tree(self.before.contains_key(path))
+            }),
         })
     }
 }

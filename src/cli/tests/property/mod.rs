@@ -167,7 +167,13 @@ impl Dialect {
     fn comparable(&self, findings: impl IntoIterator<Item = String>) -> Vec<String> {
         let without_file = |finding: String| {
             let files = self.files.iter().filter(|_| !self.has_bodies);
-            files.fold(finding, |finding, file| finding.replace(file, ""))
+            let finding = files.fold(finding, |finding, file| finding.replace(file, ""));
+            // Calls are all alike here, so one that was added can be what a deleted one became.
+            if self.has_bodies {
+                finding
+            } else {
+                finding.replace("case_changed", "test_vanished")
+            }
         };
         let mut findings: Vec<_> = findings.into_iter().map(without_file).collect();
         findings.sort();
