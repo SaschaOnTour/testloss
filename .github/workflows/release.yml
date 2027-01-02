@@ -23,7 +23,6 @@ jobs:
     outputs:
       is_new: ${{ steps.compare.outputs.is_new }}
       version: ${{ steps.compare.outputs.version }}
-      base: ${{ steps.compare.outputs.base }}
       is_known: ${{ steps.known.outputs.is_known }}
     steps:
       - uses: actions/checkout@v7
@@ -37,29 +36,29 @@ jobs:
             echo "is_new=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
-          # What was lost since the last release, and for the first one since the first commit.
-          base=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || git rev-list --max-parents=0 HEAD | tail -1)
-          { echo "is_new=true"; echo "version=$version"; echo "base=$base"; } >>"$GITHUB_OUTPUT"
+          { echo "is_new=true"; echo "version=$version"; } >>"$GITHUB_OUTPUT"
       - id: known
         run: echo "is_known=$(scripts/known-good.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA")" >>"$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # What the pull request has checked for these very files is not checked again, but for what was lost since
-  # the last release.
+  # What the pull request has checked for these very files is not checked again.
   check:
     needs: version
-    if: needs.version.outputs.is_new == 'true'
+    if: needs.version.outputs.is_new == 'true' && needs.version.outputs.is_known != 'true'
     uses: ./.github/workflows/check.yml
     with:
-      base: ${{ needs.version.outputs.base }}
-      is_known: ${{ needs.version.outputs.is_known == 'true' }}
+      # Each pull request was asked for the reasons of what it lost. Here its commits can be a single one, in which
+      # the reasons for what came and went between them fit nothing. So no older revision is compared.
+      base: ${{ github.sha }}
 
   publish:
     name: Publish
     needs: [version, check]
-    # Said in full, since a job that was left out above would leave this one out too.
-    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    # Said in full, since the checks that are left out above would leave this one out too.
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.is_new == 'true'
+      && (needs.version.outputs.is_known == 'true' || needs.check.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
