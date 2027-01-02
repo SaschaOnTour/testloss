@@ -19,8 +19,8 @@ const BEFORE_A_COMMAND: [&str; 14] = [
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "time", "-p",
 ];
 
-/// The words behind which a name can stand before a command begins.
-const BEFORE_A_NAME: [&str; 3] = ["function", "coproc", "for"];
+/// The words behind which a name stands, whatever it is, before a command begins.
+const BEFORE_A_NAME: [&str; 2] = ["for", "function"];
 
 /// What has to be closed again.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,8 +37,9 @@ enum Open {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Command,
-    /// A name, or a command.
     Name,
+    /// Behind a `coproc`.
+    NameOrCommand,
     Argument,
     /// What an `x=` is given.
     Value,
@@ -67,7 +68,7 @@ struct Walk {
 
 /// The script without the last `;;` of a `case` before a `)`, which says the same. The parser takes the `esac )`
 /// behind it for one more pattern, and the `case` for one that never ends. All else stays where it is. An error
-/// is where more than [`DEEPEST`] are open, or more than [`DEEPEST_CASE`] are a `case`.
+/// is where more than [`DEEPEST`] are open, or more than [`DEEPEST_CASE`] are a `case`, which is one from its `in` on.
 pub(super) fn with_ended_cases(source: &str) -> Result<String, (usize, usize)> {
     // What cannot be split into tokens is refused by the parser, with its place.
     let tokens = tokenize_str(source).unwrap_or_default();
@@ -138,14 +139,15 @@ impl Walk {
     fn behind_word(&mut self, word: &str) -> Place {
         match (self.place, word) {
             (Place::Subject, _) => Place::In,
-            (Place::In, "in") => Place::Branch(None),
+            (Place::In, "in") => self.enter(Open::Case, Place::Branch(None)),
             (Place::Branch(_) | Place::Command, "esac") => self.close(Open::Case, Place::Command),
             (Place::Branch(_) | Place::Pattern, _) => Place::Pattern,
-            (Place::Command | Place::Name, "case") => self.enter(Open::Case, Place::Subject),
+            (Place::Command | Place::NameOrCommand, "case") => Place::Subject,
             (Place::Command, "[[") => self.enter(Open::Test, Place::Argument),
+            (Place::Command, "coproc") => Place::NameOrCommand,
             (Place::Command, _) if BEFORE_A_NAME.contains(&word) => Place::Name,
             (Place::Command, _) if BEFORE_A_COMMAND.contains(&word) => Place::Command,
-            (Place::Name, _) => Place::Command,
+            (Place::Name | Place::NameOrCommand, _) => Place::Command,
             _ if word.ends_with('=') => Place::Value,
             _ => Place::Argument,
         }

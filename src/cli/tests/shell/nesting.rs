@@ -27,11 +27,11 @@ fn parentheses_can_stand_sixteen_deep_and_cases_six() {
     };
     for (open, close, deepest, column) in [
         ("( ", " )", 16, 33),
-        ("case x in y) ", " ;; esac", 6, 79),
-        ("case x in (y) ", " ;; esac", 6, 85),
-        ("case x in y) ", "; esac", 6, 79),
-        ("case x in case) ", "; esac", 6, 97),
-        ("( case x in (y) ", " ;; esac )", 6, 99),
+        ("case x in y) ", " ;; esac", 6, 86),
+        ("case x in (y) ", " ;; esac", 6, 92),
+        ("case x in y) ", "; esac", 6, 86),
+        ("case x in case) ", "; esac", 6, 104),
+        ("( case x in (y) ", " ;; esac )", 6, 106),
     ] {
         let beside = nested(open, close, 1).repeat(deepest) + &"echo case x in\n".repeat(deepest);
         let fine = nested(open, close, deepest) + "\n" + &beside;
@@ -55,6 +55,8 @@ fn a_case_is_counted_wherever_a_command_can_begin() {
         "function f case x in y) ",
         "f () { case x in y) ",
         "coproc f { case x in y) ",
+        "coproc case x in y) ",
+        "for case do case x in y) ",
         "for x do case x in y) ",
         "x=(a) >f; [[ a ]] && case x in y) ! ",
         "a <<E | case x in y) \nE\nE\n",
@@ -69,10 +71,13 @@ fn a_case_is_counted_wherever_a_command_can_begin() {
 fn only_a_command_opens_a_case() {
     for line in [
         "echo then case x in",
-        "x=(case x\ncase in)",
+        "x=(case x in\ncase x in)",
         "[[ x && case == x || ( case == in ) ]]",
         "case case\nin\ncase) a ;;\nesac",
         "a >case case x in",
+        "for case in a esac; do :; done",
+        "function case { :; }\nfunction esac { :; }",
+        "(( case = 1, case ))",
     ] {
         let source = format!("{line}\n").repeat(20) + "run a\n";
         assert_eq!(edited(&source, "true\n").len(), 1, "{line}");

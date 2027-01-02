@@ -207,7 +207,8 @@ read as tests: functions whose name begins with `test_`, `@test` in bats files, 
 helpers that the configuration names. Such a call is known by its words, so one with another word
 in it is another one. If a new call shares an argument with it that no third call holds, or eight of ten
 words, the old one is reported as changed, and otherwise as vanished. Each new call stands for one old one at
-most, the one it is most like. A changed one is a finding too, since it can be the expected result that turned around:
+most: first for one it shares such an argument with, then for the one whose words are most like its own. A
+changed one is a finding too, since it can be the expected result that turned around:
 
 ```text
 scripts/hook-tests.sh:412 (in main)
